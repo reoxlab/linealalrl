@@ -6,6 +6,7 @@ import {
   MAX_ITER_DIM_BY_METHOD,
   MAX_ITER_NUM_DIM,
   describeLimits,
+  verificarLimitesMedidos,
 } from '../src/limits.ts'
 
 let passed = 0
@@ -99,6 +100,101 @@ check(
     desc.includes('1000×1000') &&
     desc.includes('500×500'),
   `desc=${desc}`,
+)
+
+
+check(
+  'describeLimits() aclara que el máximo de CG se midió sin la verificación previa de definitud positiva (skipSpdCheck)',
+  desc.includes('Gradiente Conjugado') &&
+    desc.toLowerCase().includes('definitud positiva') &&
+    desc.includes('sin la verificación previa'),
+  `desc=${desc}`,
+)
+check(
+  'describeLimits() dice que en sistemas grandes la app tampoco repite esa verificación',
+  desc.includes('en sistemas grandes la app tampoco repite'),
+  `desc=${desc}`,
+)
+check(
+  'describeLimits() precisa que CG solo detecta la no-SPD si la curvatura se vuelve no positiva durante la iteración',
+  desc.includes('curvatura') && desc.includes('no positiva'),
+  `desc=${desc}`,
+)
+
+// verificarLimitesMedidos(): el bench no debe prometer más de lo medido
+const medidosExactos = {
+  directoPorMetodo: { gauss: 1000, lu: 1000, cholesky: 1000, qr: 500 },
+  directoComun: 500,
+  iterativoPorMetodo: { jacobi: 1000, cg: 2000 },
+  iterativoComun: 1000,
+}
+check(
+  'verificarLimitesMedidos() no reporta discrepancias cuando lo medido coincide con las constantes',
+  verificarLimitesMedidos(medidosExactos).length === 0,
+  `discrepancias=${JSON.stringify(verificarLimitesMedidos(medidosExactos))}`,
+)
+check(
+  'verificarLimitesMedidos() señala QR cuando lo medido (200) queda por debajo de su constante (500)',
+  verificarLimitesMedidos({
+    ...medidosExactos,
+    directoPorMetodo: { ...medidosExactos.directoPorMetodo, qr: 200 },
+  }).some((d) => d.includes('QR') && d.includes('200')),
+)
+check(
+  'verificarLimitesMedidos() señala el máximo directo común cuando lo medido (200) queda por debajo de la constante (500)',
+  verificarLimitesMedidos({ ...medidosExactos, directoComun: 200 }).some(
+    (d) => d.includes('común') && d.includes('200'),
+  ),
+)
+check(
+  'verificarLimitesMedidos() señala CG cuando lo medido (1000) queda por debajo de su constante (2000)',
+  verificarLimitesMedidos({
+    ...medidosExactos,
+    iterativoPorMetodo: { ...medidosExactos.iterativoPorMetodo, cg: 1000 },
+  }).some((d) => d.includes('Gradiente Conjugado')),
+)
+check(
+  'verificarLimitesMedidos() señala un máximo común medido que no es el mínimo de sus métodos',
+  verificarLimitesMedidos({ ...medidosExactos, directoComun: 1000 }).some((d) =>
+    d.includes('mínimo'),
+  ),
+)
+check(
+  'verificarLimitesMedidos() acepta un máximo medido mayor que la constante (tope conservador: Jacobi 2000, inestable entre corridas)',
+  verificarLimitesMedidos({
+    ...medidosExactos,
+    iterativoPorMetodo: { ...medidosExactos.iterativoPorMetodo, jacobi: 2000 },
+    iterativoComun: 2000,
+  }).length === 0,
+)
+
+
+check(
+  'verificarLimitesMedidos() señala QR cuando lo medido es infinito (no es un entero finito)',
+  verificarLimitesMedidos({
+    ...medidosExactos,
+    directoPorMetodo: { ...medidosExactos.directoPorMetodo, qr: Number.POSITIVE_INFINITY },
+  }).some((d) => d.includes('QR') && d.includes('no es válido')),
+)
+check(
+  'verificarLimitesMedidos() señala CG cuando lo medido es NaN (no es un entero finito)',
+  verificarLimitesMedidos({
+    ...medidosExactos,
+    iterativoPorMetodo: { ...medidosExactos.iterativoPorMetodo, cg: Number.NaN },
+  }).some((d) => d.includes('Gradiente Conjugado') && d.includes('no es válido')),
+)
+check(
+  'verificarLimitesMedidos() señala el máximo directo común cuando lo medido es negativo',
+  verificarLimitesMedidos({ ...medidosExactos, directoComun: -1 }).some(
+    (d) => d.includes('común') && d.includes('no es válido'),
+  ),
+)
+check(
+  'verificarLimitesMedidos() con un valor no válido no emite el mensaje confuso del mínimo',
+  verificarLimitesMedidos({
+    ...medidosExactos,
+    iterativoPorMetodo: { ...medidosExactos.iterativoPorMetodo, cg: Number.NaN },
+  }).every((d) => !d.includes('mínimo')),
 )
 
 if (failed > 0) process.exit(1)

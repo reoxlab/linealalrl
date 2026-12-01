@@ -5,6 +5,8 @@
 //
 // Benchmark reproducible para medir los límites máximos de sistemas grandes en float64.
 // Uso: node scripts/bench-large.mjs
+// Al final, verifica que las constantes de src/limits.ts no prometan más de lo
+// medido (un máximo medido por debajo de su constante = discrepancia, salida 1).
 
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -84,6 +86,7 @@ async function loadModules() {
   const dir = mkdtempSync(join(tmpdir(), 'linealalrl-bench-'))
   const numericOut = join(dir, 'numeric.mjs')
   const iterativeOut = join(dir, 'iterative.mjs')
+  const limitsOut = join(dir, 'limits.mjs')
 
   await esbuild.build({
     entryPoints: [resolve('src/numeric.ts')],
@@ -101,12 +104,22 @@ async function loadModules() {
     outfile: iterativeOut,
     logLevel: 'error',
   })
+  await esbuild.build({
+    entryPoints: [resolve('src/limits.ts')],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    outfile: limitsOut,
+    logLevel: 'error',
+  })
 
   const numeric = await import(pathToFileURL(numericOut).href)
   const iterative = await import(pathToFileURL(iterativeOut).href)
+  const limits = await import(pathToFileURL(limitsOut).href)
   return {
     numeric,
     iterative,
+    limits,
     cleanup: () => rmSync(dir, { recursive: true, force: true }),
   }
 }
@@ -206,7 +219,7 @@ function fmtSci(val) {
 }
 
 async function main() {
-  const { numeric, iterative, cleanup } = await loadModules()
+  const { numeric, iterative, limits, cleanup } = await loadModules()
   try {
     const {
       gaussSolveNum,
@@ -377,6 +390,47 @@ async function main() {
     console.log('')
     console.log('Máximo iterativo por método:', maxIterByMethod)
     console.log(`Máximo iterativo común (Jacobi y CG válidos): ${maxIterAll}`)
+    console.log('')
+    // Las constantes de src/limits.ts son topes conservadores fijados a mano: el
+    // bench comprueba que ninguna prometa más de lo que la medición entrega
+    // (medido < constante = discrepancia, salida 1) y avisa cuando la medición
+    // supera la constante (tope conservador, no es error: Jacobi en n = 2000
+    // oscila entre corridas y por eso su constante se queda en 1000).
+    const discrepancias = limits.verificarLimitesMedidos({
+      directoPorMetodo: maxDirectByMethod,
+      directoComun: maxDirectAll,
+      iterativoPorMetodo: maxIterByMethod,
+      iterativoComun: maxIterAll,
+    })
+    if (discrepancias.length === 0) {
+      console.log(
+        'Límites verificados: ningún máximo medido queda por debajo de su constante en src/limits.ts.',
+      )
+    } else {
+      console.log('DISCREPANCIA entre los máximos medidos y src/limits.ts:')
+      for (const d of discrepancias) console.log(`- ${d}`)
+      console.log(
+        'Actualiza las constantes de src/limits.ts (y docs/medicion-limites-v0.2.md) con la nueva medición.',
+      )
+      process.exitCode = 1
+    }
+    const comparaciones = [
+      ['Gauss (directo)', maxDirectByMethod.gauss, limits.MAX_DIRECT_DIM_BY_METHOD.gauss],
+      ['LU (directo)', maxDirectByMethod.lu, limits.MAX_DIRECT_DIM_BY_METHOD.lu],
+      ['Cholesky (directo)', maxDirectByMethod.cholesky, limits.MAX_DIRECT_DIM_BY_METHOD.cholesky],
+      ['QR (directo)', maxDirectByMethod.qr, limits.MAX_DIRECT_DIM_BY_METHOD.qr],
+      ['Directo común', maxDirectAll, limits.MAX_DIRECT_NUM_DIM],
+      ['Jacobi (iterativo)', maxIterByMethod.jacobi, limits.MAX_ITER_DIM_BY_METHOD.jacobi],
+      ['CG (iterativo)', maxIterByMethod.cg, limits.MAX_ITER_DIM_BY_METHOD.cg],
+      ['Iterativo común', maxIterAll, limits.MAX_ITER_NUM_DIM],
+    ]
+    for (const [nombre, medido, constante] of comparaciones) {
+      if (medido > constante) {
+        console.log(
+          `Nota: ${nombre}: medido ${medido}×${medido}, constante ${constante}×${constante} (tope conservador).`,
+        )
+      }
+    }
   } finally {
     cleanup()
   }

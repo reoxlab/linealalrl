@@ -100,3 +100,14 @@ Este documento registra la medición empírica realizada para fijar las constant
 - `MAX_DIRECT_NUM_DIM = 500` (mínimo conservador de la familia directa)
 - `MAX_ITER_DIM_BY_METHOD = { jacobi: 1000, cg: 2000 }` (medición empírica por método iterativo)
 - `MAX_ITER_NUM_DIM = 1000` (máximo común estable para la familia iterativa)
+
+## Verificación automática de las constantes
+
+Desde el slice de menores R2-1, el bench carga `src/limits.ts` y al final compara
+los máximos medidos con las constantes: si algún máximo medido queda **por debajo**
+de su constante, el bench lo señala y termina con salida 1 (la constante promete
+más de lo que la máquina entrega en esa corrida). Un máximo medido **por encima**
+de la constante no es error: las constantes son topes conservadores (caso conocido:
+Jacobi en n = 2000 oscila entre 1962.1 ms y 2026.5 ms entre corridas, por eso su
+constante se queda en 1000 aunque alguna corrida lo dé válido en 2000); el bench
+lo imprime como nota para que un humano decida si conviene subir la constante.

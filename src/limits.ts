@@ -102,8 +102,115 @@ export const MAX_ITER_DIM_BY_METHOD: Readonly<{
 export const MAX_ITER_NUM_DIM = 1000
 
 /**
+ * Máximos de dimensión medidos por el bench (`node scripts/bench-large.mjs`):
+ * el mayor tamaño probado que pasó el criterio de aceptación en cada método
+ * y el máximo común de cada familia (el mínimo de sus métodos).
+ */
+export interface MaximosMedidos {
+  /** Mayor dimensión válida medida por método directo. */
+  directoPorMetodo: { gauss: number; lu: number; cholesky: number; qr: number }
+  /** Mayor dimensión válida medida común a todos los métodos directos. */
+  directoComun: number
+  /** Mayor dimensión válida medida por método iterativo. */
+  iterativoPorMetodo: { jacobi: number; cg: number }
+  /** Mayor dimensión válida medida común a todos los métodos iterativos. */
+  iterativoComun: number
+}
+
+/**
+ * Compara los máximos medidos por el bench con las constantes de este módulo.
+ *
+ * Una discrepancia es un máximo medido POR DEBAJO de su constante: la constante
+ * promete más de lo que la medición entrega en esta máquina y hay que revisarla.
+ * Un máximo medido por encima de su constante NO es discrepancia: las constantes
+ * son topes conservadores fijados a mano (caso conocido: Jacobi en n = 2000 oscila
+ * entre corridas alrededor del corte de 2000 ms, por eso su constante se queda
+ * en 1000 aunque alguna corrida lo dé válido en 2000). También señala si un máximo
+ * común medido no es el mínimo de los máximos por método medidos (error del propio
+ * cálculo del bench). El bench usa esta función para fallar en voz alta cuando una
+ * medición nueva deja obsoleta una constante, en vez de imprimir en silencio un
+ * máximo distinto del que aplica la interfaz.
+ *
+ * Antes de comparar, valida que cada máximo medido sea un entero finito no
+ * negativo: un valor no válido (NaN, infinito o negativo) es en sí una
+ * discrepancia, y en ese caso se devuelve solo la lista de valores no válidos,
+ * sin seguir con comparaciones que con NaN darían mensajes confusos.
+ *
+ * @param medidos Máximos calculados por el bench a partir de sus mediciones.
+ * @returns Lista de discrepancias en español; vacía cuando no hay ninguna.
+ */
+export function verificarLimitesMedidos(medidos: MaximosMedidos): string[] {
+  const discrepancias: string[] = []
+  const medidosPorNombre: Array<[string, number]> = [
+    ['Gauss', medidos.directoPorMetodo.gauss],
+    ['LU', medidos.directoPorMetodo.lu],
+    ['Cholesky', medidos.directoPorMetodo.cholesky],
+    ['QR', medidos.directoPorMetodo.qr],
+    ['directo común', medidos.directoComun],
+    ['Jacobi', medidos.iterativoPorMetodo.jacobi],
+    ['Gradiente Conjugado', medidos.iterativoPorMetodo.cg],
+    ['iterativo común', medidos.iterativoComun],
+  ]
+  for (const [nombre, valor] of medidosPorNombre) {
+    if (!Number.isFinite(valor) || !Number.isInteger(valor) || valor < 0) {
+      discrepancias.push(
+        `El máximo medido de ${nombre} no es válido (${valor}): debe ser un entero finito no negativo.`,
+      )
+    }
+  }
+  if (discrepancias.length > 0) return discrepancias
+  const directos: Array<[string, number, number]> = [
+    ['Gauss', medidos.directoPorMetodo.gauss, MAX_DIRECT_DIM_BY_METHOD.gauss],
+    ['LU', medidos.directoPorMetodo.lu, MAX_DIRECT_DIM_BY_METHOD.lu],
+    ['Cholesky', medidos.directoPorMetodo.cholesky, MAX_DIRECT_DIM_BY_METHOD.cholesky],
+    ['QR', medidos.directoPorMetodo.qr, MAX_DIRECT_DIM_BY_METHOD.qr],
+  ]
+  for (const [metodo, medido, constante] of directos) {
+    if (medido < constante) {
+      discrepancias.push(
+        `El máximo directo medido de ${metodo} es ${medido}×${medido}, pero MAX_DIRECT_DIM_BY_METHOD lo fija en ${constante}×${constante}.`,
+      )
+    }
+  }
+  if (medidos.directoComun < MAX_DIRECT_NUM_DIM) {
+    discrepancias.push(
+      `El máximo directo común medido es ${medidos.directoComun}×${medidos.directoComun}, pero MAX_DIRECT_NUM_DIM lo fija en ${MAX_DIRECT_NUM_DIM}×${MAX_DIRECT_NUM_DIM}.`,
+    )
+  }
+  const iterativos: Array<[string, number, number]> = [
+    ['Jacobi', medidos.iterativoPorMetodo.jacobi, MAX_ITER_DIM_BY_METHOD.jacobi],
+    ['Gradiente Conjugado', medidos.iterativoPorMetodo.cg, MAX_ITER_DIM_BY_METHOD.cg],
+  ]
+  for (const [metodo, medido, constante] of iterativos) {
+    if (medido < constante) {
+      discrepancias.push(
+        `El máximo iterativo medido de ${metodo} es ${medido}×${medido}, pero MAX_ITER_DIM_BY_METHOD lo fija en ${constante}×${constante}.`,
+      )
+    }
+  }
+  if (medidos.iterativoComun < MAX_ITER_NUM_DIM) {
+    discrepancias.push(
+      `El máximo iterativo común medido es ${medidos.iterativoComun}×${medidos.iterativoComun}, pero MAX_ITER_NUM_DIM lo fija en ${MAX_ITER_NUM_DIM}×${MAX_ITER_NUM_DIM}.`,
+    )
+  }
+  const minimoDirectoMedido = Math.min(...Object.values(medidos.directoPorMetodo))
+  if (medidos.directoComun !== minimoDirectoMedido) {
+    discrepancias.push(
+      `El máximo directo común medido (${medidos.directoComun}) no es el mínimo de los máximos por método medidos (${minimoDirectoMedido}).`,
+    )
+  }
+  const minimoIterativoMedido = Math.min(...Object.values(medidos.iterativoPorMetodo))
+  if (medidos.iterativoComun !== minimoIterativoMedido) {
+    discrepancias.push(
+      `El máximo iterativo común medido (${medidos.iterativoComun}) no es el mínimo de los máximos por método medidos (${minimoIterativoMedido}).`,
+    )
+  }
+  return discrepancias
+}
+
+/**
  * Describe los límites máximos actuales en español llano para mostrar en la interfaz.
  */
 export function describeLimits(): string {
-  return `Sistemas exactos con pasos: hasta ${MAX_EXACT_DIM}×${MAX_EXACT_DIM}. Sistemas directos: hasta ${MAX_DIRECT_NUM_DIM}×${MAX_DIRECT_NUM_DIM} (Gauss, LU y Cholesky llegan hasta ${MAX_DIRECT_DIM_BY_METHOD.gauss}×${MAX_DIRECT_DIM_BY_METHOD.gauss}, mientras que QR se limita a ${MAX_DIRECT_DIM_BY_METHOD.qr}×${MAX_DIRECT_DIM_BY_METHOD.qr}). Sistemas iterativos: hasta ${MAX_ITER_NUM_DIM}×${MAX_ITER_NUM_DIM} (Gradiente Conjugado llega hasta ${MAX_ITER_DIM_BY_METHOD.cg}×${MAX_ITER_DIM_BY_METHOD.cg} en matrices SPD). Más grandes pueden tardar mucho o perder precisión.`
+  return `Sistemas exactos con pasos: hasta ${MAX_EXACT_DIM}×${MAX_EXACT_DIM}. Sistemas directos: hasta ${MAX_DIRECT_NUM_DIM}×${MAX_DIRECT_NUM_DIM} (Gauss, LU y Cholesky llegan hasta ${MAX_DIRECT_DIM_BY_METHOD.gauss}×${MAX_DIRECT_DIM_BY_METHOD.gauss}, mientras que QR se limita a ${MAX_DIRECT_DIM_BY_METHOD.qr}×${MAX_DIRECT_DIM_BY_METHOD.qr}). Sistemas iterativos: hasta ${MAX_ITER_NUM_DIM}×${MAX_ITER_NUM_DIM} (Gradiente Conjugado llega hasta ${MAX_ITER_DIM_BY_METHOD.cg}×${MAX_ITER_DIM_BY_METHOD.cg} en matrices SPD; ese máximo de CG se midió sin la verificación previa de definitud positiva, que en sistemas grandes la app tampoco repite: la matriz debe ser SPD de antemano y, si no lo es, CG solo lo detecta si la curvatura se vuelve no positiva durante la iteración). Más grandes pueden tardar mucho o perder precisión.`
 }
