@@ -34,13 +34,43 @@ import {
 } from './matrix.ts'
 import { parsePastedAugmented, parsePastedMatrix } from './paste.ts'
 import { PRESETS, type MatrixPreset } from './presets.ts'
-import { type Rat, parseRat, ratToDecimal, ratToLatex, ratToString } from './rational.ts'
+import { Rat, parseRat, ratToDecimal, ratToLatex, ratToString } from './rational.ts'
 import { MAX_GRID_DIM, type SharedState, buildShareUrl, readStateFromUrl } from './share.ts'
+import { DEFAULT_MAX_SPREADSHEET_DIM } from './importers/spreadsheet.ts'
+import { mountImportBox, resumenMatrizGrande } from './uiImport.ts'
 
 export type TrackFn = (name: string, data?: Record<string, string>) => void
 
 export const INITIAL_VISIBLE_STEPS = 50
 const LATEX_HEADER = '% Requiere \\usepackage{amsmath}'
+const DEFAULT_UI_ERROR = 'No se pudo completar el cálculo.'
+
+/**
+ * Devuelve un mensaje en español seguro para mostrar al usuario tras una excepción del núcleo.
+ * Conserva `err.message` si ya viene redactado en español; en caso contrario usa el texto de respaldo.
+ */
+export function formatUiErrorMessage(
+  err: unknown,
+  fallback = DEFAULT_UI_ERROR,
+): string {
+  if (!(err instanceof Error)) return fallback
+  if (
+    err instanceof TypeError ||
+    err instanceof RangeError ||
+    err instanceof ReferenceError ||
+    err instanceof SyntaxError
+  ) {
+    return fallback
+  }
+  const msg = err.message.trim()
+  if (!msg) return fallback
+  const looksSpanish =
+    /[áéíóúüñ¡¿]/i.test(msg) ||
+    /\b(la|el|las|los|una|se|del|en|por|para|con|es|son|requiere|debe|puede|pudo|matriz|vector|sistema|valor|cero|finito|finita|rango|cuadrada|singular|positiva|positivo|entero|dimensiones|incompatibles|recibido|recibida)\b/i.test(
+      msg,
+    )
+  return looksSpanish ? msg : fallback
+}
 
 export async function copyText(
   text: string,
@@ -566,6 +596,7 @@ export function createResultFrame(
   container: HTMLElement,
   title: string,
   meta: string,
+  onClose?: () => void,
 ): HTMLDivElement {
   container.hidden = false
   container.classList.remove('is-stale')
@@ -596,6 +627,7 @@ export function createResultFrame(
   closeBtn.addEventListener('click', () => {
     container.hidden = true
     container.classList.remove('is-stale')
+    onClose?.()
   })
 
   head.appendChild(titleGroup)
@@ -663,7 +695,10 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
     <div class="la-workspace">
       <section class="la-panel">
         <div class="la-panel-head">
-          <h2 class="la-panel-title">Matriz A</h2>
+          <div>
+            <h2 class="la-panel-title">Matriz A</h2>
+            <p class="la-tab-help">Calcula determinantes, inversas y operaciones con pasos</p>
+          </div>
           <div class="la-head-actions">
             <span class="la-feedback" id="share-feedback" role="status" aria-live="polite" hidden></span>
             <button class="la-btn la-btn--sm la-btn--gold" id="btn-share" type="button">Compartir</button>
@@ -678,25 +713,29 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
         <div class="la-panel-body la-matrix-a-layout">
           <div class="la-matrix-a-editor">
             <div id="grid-a-mount"></div>
+            <div id="matrix-large-summary" class="la-large-system-summary" hidden></div>
             <div class="la-error-banner" id="error-a" role="alert" hidden></div>
           </div>
 
-          <div class="la-paste-box">
-            <label class="la-field-label" for="paste-a-input">Pegar matriz desde el portapapeles</label>
-            <p class="la-hint" id="paste-a-hint">Separa valores con tabulador, punto y coma (;), coma o espacio, y filas con salto de línea (hasta 6×6).</p>
-            <textarea
-              id="paste-a-input"
-              class="la-textarea"
-              rows="4"
-              spellcheck="false"
-              aria-describedby="paste-a-hint"
-              placeholder="2 -1 0&#10;1 3 2&#10;4 0 -1"
-            ></textarea>
-            <div class="la-paste-actions">
-              <button class="la-btn la-btn--sm la-btn--primary" id="btn-paste-a" type="button">Pegar matriz</button>
-              <span class="la-feedback" id="paste-a-feedback" role="status" aria-live="polite" hidden></span>
+          <div class="la-matrix-imports-column">
+            <div class="la-paste-box">
+              <label class="la-field-label" for="paste-a-input">Pegar matriz desde el portapapeles</label>
+              <p class="la-hint" id="paste-a-hint">Separa valores con tabulador, punto y coma (;), coma o espacio, y filas con salto de línea (hasta 6×6).</p>
+              <textarea
+                id="paste-a-input"
+                class="la-textarea"
+                rows="4"
+                spellcheck="false"
+                aria-describedby="paste-a-hint"
+                placeholder="2 -1 0&#10;1 3 2&#10;4 0 -1"
+              ></textarea>
+              <div class="la-paste-actions">
+                <button class="la-btn la-btn--sm la-btn--primary" id="btn-paste-a" type="button">Pegar matriz</button>
+                <span class="la-feedback" id="paste-a-feedback" role="status" aria-live="polite" hidden></span>
+              </div>
+              <div class="la-error-banner" id="error-paste-a" role="alert" hidden></div>
             </div>
-            <div class="la-error-banner" id="error-paste-a" role="alert" hidden></div>
+            <div id="matrix-import-mount"></div>
           </div>
         </div>
       </section>
@@ -801,6 +840,9 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
   const btnPasteA = app.querySelector<HTMLButtonElement>('#btn-paste-a')!
   const pasteAFeedbackEl = app.querySelector<HTMLSpanElement>('#paste-a-feedback')!
   const errorPasteAEl = app.querySelector<HTMLDivElement>('#error-paste-a')!
+  const matrixLargeSummary = app.querySelector<HTMLDivElement>('#matrix-large-summary')!
+  const matrixImportMount = app.querySelector<HTMLDivElement>('#matrix-import-mount')!
+  let largeMatrixA: number[][] | null = null
 
   const opsEmptyHint = app.querySelector<HTMLParagraphElement>('#ops-empty-hint')!
   const btnOpDet = app.querySelector<HTMLButtonElement>('#btn-op-det')!
@@ -979,8 +1021,18 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
     }
   }
 
+  function resetMatrixAToSmallGrid(): void {
+    largeMatrixA = null
+    gridAMount.hidden = false
+    matrixLargeSummary.hidden = true
+    updateDimensionMeta()
+    markResultsStale(allResultCards)
+  }
+
   function updateDimensionMeta(): void {
-    const [ra, ca] = gridA.getSize()
+    const [ra, ca] = largeMatrixA
+      ? [largeMatrixA.length, largeMatrixA[0]?.length ?? 0]
+      : gridA.getSize()
     const [rb, cb] = gridB.getSize()
     const compatible = ca === rb
     mulDimPill.textContent = compatible
@@ -997,10 +1049,12 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
     matrixName: 'A',
     initialValues: initialA,
     onSizeChange: (rows) => {
+      resetMatrixAToSmallGrid()
       renderVectorB(rows)
       updateDimensionMeta()
     },
     onInputChange: () => {
+      resetMatrixAToSmallGrid()
       activePresetId = null
       urlNotice = null
       showBannerError(errorAEl, null)
@@ -1028,6 +1082,7 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
 
   // Botones de presets
   function applyPreset(preset: MatrixPreset): void {
+    resetMatrixAToSmallGrid()
     activePresetId = preset.id
     urlNotice = null
     gridA.setValues(preset.a)
@@ -1040,12 +1095,14 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
     }
     showBannerError(errorAEl, null)
     showBannerError(errorPasteAEl, null)
+    showBannerError(errorPasteAugEl, null)
     markResultsStale(allResultCards)
     updatePresetButtons()
     updateDimensionMeta()
   }
 
   function applySharedState(state: SharedState): void {
+    resetMatrixAToSmallGrid()
     activePresetId = null
     urlNotice = 'loaded'
     gridA.setMatrix(state.a)
@@ -1095,6 +1152,7 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
 
   // Pegar matriz A
   btnPasteA.addEventListener('click', () => {
+    resetMatrixAToSmallGrid()
     const parsed = parsePastedMatrix(pasteAInput.value, MAX_GRID_DIM, MAX_GRID_DIM)
     if (!parsed.ok) {
       showBannerError(errorPasteAEl, parsed.error)
@@ -1115,6 +1173,7 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
 
   // Pegar matriz aumentada [A | b]
   btnPasteAug.addEventListener('click', () => {
+    resetMatrixAToSmallGrid()
     const parsed = parsePastedAugmented(pasteAugInput.value, MAX_GRID_DIM, MAX_GRID_DIM)
     if (!parsed.ok) {
       showBannerError(errorPasteAugEl, parsed.error)
@@ -1137,6 +1196,50 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
     )
     track('linealalrl-paste', { target: 'augmented', size: `${parsed.filas}x${parsed.cols}` })
   })
+
+  const importBox = mountImportBox({
+    modo: 'matriz',
+    maxDim: DEFAULT_MAX_SPREADSHEET_DIM,
+    alImportar: (a) => {
+      const f = a.length
+      const c = f > 0 ? a[0].length : 0
+      if (f <= MAX_GRID_DIM && c <= MAX_GRID_DIM) {
+        resetMatrixAToSmallGrid()
+        activePresetId = null
+        urlNotice = null
+        const aRat = a.map((row) => row.map((v) => parseRat(String(v)) ?? new Rat(v, 1)))
+        gridA.setMatrix(aRat)
+        markResultsStale(allResultCards)
+        updatePresetButtons()
+        updateDimensionMeta()
+        showTimedFeedback(pasteAFeedbackEl, `Matriz A actualizada (${f}×${c})`)
+      } else {
+        largeMatrixA = a
+        gridAMount.hidden = true
+        matrixLargeSummary.hidden = false
+        matrixLargeSummary.innerHTML = `
+          <div class="la-large-system-card">
+            <div class="la-large-system-header">
+              <strong>Matriz ${f}×${c} (importada de archivo)</strong>
+              <button class="la-btn la-btn--sm" type="button" id="btn-matrix-reset-grid">Volver a la rejilla 6×6</button>
+            </div>
+            <pre class="la-large-system-pre">${resumenMatrizGrande(a)}</pre>
+          </div>
+        `
+        matrixLargeSummary.querySelector('#btn-matrix-reset-grid')?.addEventListener('click', () => {
+          resetMatrixAToSmallGrid()
+        })
+        markResultsStale(allResultCards)
+        updateDimensionMeta()
+        showTimedFeedback(pasteAFeedbackEl, `Matriz grande importada (${f}×${c})`)
+      }
+    },
+    alError: (msg) => {
+      showBannerError(errorAEl, msg)
+    },
+    track,
+  })
+  matrixImportMount.appendChild(importBox)
 
   btnClearBVec.addEventListener('click', () => {
     vectorValues = vectorValues.map(() => '0')
@@ -1174,6 +1277,17 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
     container: HTMLElement
     title: string
   }): Matrix | null {
+    if (largeMatrixA !== null) {
+      const f = largeMatrixA.length
+      const c = largeMatrixA[0]?.length ?? 0
+      const msg = `Esta matriz es de ${f}×${c}: las operaciones con pasos solo llegan hasta 6×6. Reduce la matriz a 6×6 o resuelve el sistema en las pestañas «Sistemas directos» o «Sistemas iterativos».`
+      showBannerError(errorAEl, msg)
+      if (errorTarget) {
+        setResultError(errorTarget.container, errorTarget.title, msg)
+      }
+      return null
+    }
+
     const res = gridA.readMatrix()
     if (!res.ok) {
       showBannerError(errorAEl, res.error)
@@ -1202,56 +1316,64 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
       return
     }
 
-    const res = det(a)
-    const body = createResultFrame(
-      resultDetEl,
-      'Determinante',
-      `${a.length}×${a.length} · ${res.pasos.length} paso${res.pasos.length === 1 ? '' : 's'}`,
-    )
+    try {
+      const res = det(a)
+      const body = createResultFrame(
+        resultDetEl,
+        'Determinante',
+        `${a.length}×${a.length} · ${res.pasos.length} paso${res.pasos.length === 1 ? '' : 's'}`,
+      )
 
-    const summary = document.createElement('div')
-    summary.className = 'la-result-math'
-    const exactTex = `\\det(A) = ${ratToLatex(res.valor)}`
-    void renderLatex(exactTex, summary, {
-      displayMode: true,
-      fallbackText: `det(A) = ${ratToString(res.valor)}`,
-    })
-    body.appendChild(summary)
+      const summary = document.createElement('div')
+      summary.className = 'la-result-math'
+      const exactTex = `\\det(A) = ${ratToLatex(res.valor)}`
+      void renderLatex(exactTex, summary, {
+        displayMode: true,
+        fallbackText: `det(A) = ${ratToString(res.valor)}`,
+      })
+      body.appendChild(summary)
 
-    const valuesRow = document.createElement('p')
-    valuesRow.className = 'la-result-meta-line'
-    const exactStr = ratToString(res.valor)
-    const decStr = ratToDecimal(res.valor, 6)
-    valuesRow.textContent =
-      res.valor.d === 1n
-        ? `Valor exacto: ${exactStr} · Decimal: ${decStr}`
-        : `Valor exacto: ${exactStr} · Aproximación decimal: ≈ ${decStr}`
-    body.appendChild(valuesRow)
+      const valuesRow = document.createElement('p')
+      valuesRow.className = 'la-result-meta-line'
+      const exactStr = ratToString(res.valor)
+      const decStr = ratToDecimal(res.valor, 6)
+      valuesRow.textContent =
+        res.valor.d === 1n
+          ? `Valor exacto: ${exactStr} · Decimal: ${decStr}`
+          : `Valor exacto: ${exactStr} · Aproximación decimal: ≈ ${decStr}`
+      body.appendChild(valuesRow)
 
-    body.appendChild(renderStepsElement(res.pasos))
+      body.appendChild(renderStepsElement(res.pasos))
 
-    const detStepsForLatex = filterTopLevelDetSteps(res.pasos, a.length)
-    const omittedSteps = res.pasos.length - detStepsForLatex.length
-    const detStepsComment =
-      omittedSteps > 0
-        ? `% Procedimiento (pasos de primer nivel; se omiten ${omittedSteps} sub-pasos de menores en matriz ${a.length}×${a.length})`
-        : '% Procedimiento (expansión por cofactores)'
+      const detStepsForLatex = filterTopLevelDetSteps(res.pasos, a.length)
+      const omittedSteps = res.pasos.length - detStepsForLatex.length
+      const detStepsComment =
+        omittedSteps > 0
+          ? `% Procedimiento (pasos de primer nivel; se omiten ${omittedSteps} sub-pasos de menores en matriz ${a.length}×${a.length})`
+          : '% Procedimiento (expansión por cofactores)'
 
-    const latexCode = [
-      LATEX_HEADER,
-      '',
-      '% Matriz de entrada',
-      `\\[ A = ${matrixToLatex(a)} \\]`,
-      '',
-      '% Resultado',
-      `\\[ \\det(A) = ${ratToLatex(res.valor)} \\]`,
-      '',
-      detStepsComment,
-      formatStepsLatex(detStepsForLatex),
-    ].join('\n')
+      const latexCode = [
+        LATEX_HEADER,
+        '',
+        '% Matriz de entrada',
+        `\\[ A = ${matrixToLatex(a)} \\]`,
+        '',
+        '% Resultado',
+        `\\[ \\det(A) = ${ratToLatex(res.valor)} \\]`,
+        '',
+        detStepsComment,
+        formatStepsLatex(detStepsForLatex),
+      ].join('\n')
 
-    body.appendChild(buildLatexCopyBlock('det', 'Determinante', latexCode, track))
-    track('linealalrl-solve', { op: 'det', size: `${a.length}x${a.length}` })
+      body.appendChild(buildLatexCopyBlock('det', 'Determinante', latexCode, track))
+      track('linealalrl-solve', { op: 'det', size: `${a.length}x${a.length}` })
+    } catch (err) {
+      setResultError(
+        resultDetEl,
+        'Determinante',
+        formatUiErrorMessage(err, 'No se pudo calcular el determinante.'),
+      )
+    }
   })
 
   // 2. Inversa
@@ -1269,57 +1391,65 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
       return
     }
 
-    const res = inverse(a)
-    const body = createResultFrame(
-      resultInvEl,
-      'Inversa',
-      res.inversa
-        ? `${a.length}×${a.length} · ${res.pasos.length} paso${res.pasos.length === 1 ? '' : 's'}`
-        : `${a.length}×${a.length} · Singular`,
-    )
+    try {
+      const res = inverse(a)
+      const body = createResultFrame(
+        resultInvEl,
+        'Inversa',
+        res.inversa
+          ? `${a.length}×${a.length} · ${res.pasos.length} paso${res.pasos.length === 1 ? '' : 's'}`
+          : `${a.length}×${a.length} · Singular`,
+      )
 
-    let latexResultSection: string
-    if (res.inversa === null) {
-      const warn = document.createElement('div')
-      warn.className = 'la-error-banner'
-      warn.setAttribute('role', 'alert')
-      warn.textContent = res.atasco
-      body.appendChild(warn)
-      latexResultSection = `% Matriz singular (sin inversa)\n% ${res.atasco}`
-    } else {
-      const mathBox = document.createElement('div')
-      mathBox.className = 'la-result-math'
-      void renderLatex(`A^{-1} = ${matrixToLatex(res.inversa)}`, mathBox, {
-        displayMode: true,
-        fallbackText: `A^-1 =\n${matrixToString(res.inversa)}`,
+      let latexResultSection: string
+      if (res.inversa === null) {
+        const warn = document.createElement('div')
+        warn.className = 'la-error-banner'
+        warn.setAttribute('role', 'alert')
+        warn.textContent = res.atasco
+        body.appendChild(warn)
+        latexResultSection = `% Matriz singular (sin inversa)\n% ${res.atasco}`
+      } else {
+        const mathBox = document.createElement('div')
+        mathBox.className = 'la-result-math'
+        void renderLatex(`A^{-1} = ${matrixToLatex(res.inversa)}`, mathBox, {
+          displayMode: true,
+          fallbackText: `A^-1 =\n${matrixToString(res.inversa)}`,
+        })
+        body.appendChild(mathBox)
+        latexResultSection = `\\[ A^{-1} = ${matrixToLatex(res.inversa)} \\]`
+      }
+
+      body.appendChild(
+        renderStepsElement(res.pasos, getInverseEmptyStepsNote(res.inversa !== null)),
+      )
+
+      const latexCode = [
+        LATEX_HEADER,
+        '',
+        '% Matriz de entrada',
+        `\\[ A = ${matrixToLatex(a)} \\]`,
+        '',
+        '% Resultado',
+        latexResultSection,
+        '',
+        '% Procedimiento (Gauss-Jordan sobre [A | I])',
+        formatStepsLatex(res.pasos),
+      ].join('\n')
+
+      body.appendChild(buildLatexCopyBlock('inverse', 'Inversa', latexCode, track))
+      track('linealalrl-solve', {
+        op: 'inverse',
+        size: `${a.length}x${a.length}`,
+        singular: res.inversa === null ? 'true' : 'false',
       })
-      body.appendChild(mathBox)
-      latexResultSection = `\\[ A^{-1} = ${matrixToLatex(res.inversa)} \\]`
+    } catch (err) {
+      setResultError(
+        resultInvEl,
+        'Inversa',
+        formatUiErrorMessage(err, 'No se pudo calcular la inversa.'),
+      )
     }
-
-    body.appendChild(
-      renderStepsElement(res.pasos, getInverseEmptyStepsNote(res.inversa !== null)),
-    )
-
-    const latexCode = [
-      LATEX_HEADER,
-      '',
-      '% Matriz de entrada',
-      `\\[ A = ${matrixToLatex(a)} \\]`,
-      '',
-      '% Resultado',
-      latexResultSection,
-      '',
-      '% Procedimiento (Gauss-Jordan sobre [A | I])',
-      formatStepsLatex(res.pasos),
-    ].join('\n')
-
-    body.appendChild(buildLatexCopyBlock('inverse', 'Inversa', latexCode, track))
-    track('linealalrl-solve', {
-      op: 'inverse',
-      size: `${a.length}x${a.length}`,
-      singular: res.inversa === null ? 'true' : 'false',
-    })
   })
 
   // 3. RREF
@@ -1328,43 +1458,51 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
     if (!a) return
     opsEmptyHint.hidden = true
 
-    const res = rref(a)
-    const body = createResultFrame(
-      resultRrefEl,
-      'Forma escalonada reducida (RREF)',
-      `${a.length}×${a[0].length} · ${res.pasos.length} paso${res.pasos.length === 1 ? '' : 's'}`,
-    )
+    try {
+      const res = rref(a)
+      const body = createResultFrame(
+        resultRrefEl,
+        'Forma escalonada reducida (RREF)',
+        `${a.length}×${a[0].length} · ${res.pasos.length} paso${res.pasos.length === 1 ? '' : 's'}`,
+      )
 
-    const mathBox = document.createElement('div')
-    mathBox.className = 'la-result-math'
-    void renderLatex(`\\operatorname{rref}(A) = ${matrixToLatex(res.resultado)}`, mathBox, {
-      displayMode: true,
-      fallbackText: `rref(A) =\n${matrixToString(res.resultado)}`,
-    })
-    body.appendChild(mathBox)
+      const mathBox = document.createElement('div')
+      mathBox.className = 'la-result-math'
+      void renderLatex(`\\operatorname{rref}(A) = ${matrixToLatex(res.resultado)}`, mathBox, {
+        displayMode: true,
+        fallbackText: `rref(A) =\n${matrixToString(res.resultado)}`,
+      })
+      body.appendChild(mathBox)
 
-    body.appendChild(
-      renderStepsElement(
-        res.pasos,
-        'La matriz ya estaba en forma escalonada reducida por filas (0 pasos).',
-      ),
-    )
+      body.appendChild(
+        renderStepsElement(
+          res.pasos,
+          'La matriz ya estaba en forma escalonada reducida por filas (0 pasos).',
+        ),
+      )
 
-    const latexCode = [
-      LATEX_HEADER,
-      '',
-      '% Matriz de entrada',
-      `\\[ A = ${matrixToLatex(a)} \\]`,
-      '',
-      '% Resultado',
-      `\\[ \\operatorname{rref}(A) = ${matrixToLatex(res.resultado)} \\]`,
-      '',
-      '% Procedimiento (Gauss-Jordan)',
-      formatStepsLatex(res.pasos),
-    ].join('\n')
+      const latexCode = [
+        LATEX_HEADER,
+        '',
+        '% Matriz de entrada',
+        `\\[ A = ${matrixToLatex(a)} \\]`,
+        '',
+        '% Resultado',
+        `\\[ \\operatorname{rref}(A) = ${matrixToLatex(res.resultado)} \\]`,
+        '',
+        '% Procedimiento (Gauss-Jordan)',
+        formatStepsLatex(res.pasos),
+      ].join('\n')
 
-    body.appendChild(buildLatexCopyBlock('rref', 'RREF', latexCode, track))
-    track('linealalrl-solve', { op: 'rref', size: `${a.length}x${a[0].length}` })
+      body.appendChild(buildLatexCopyBlock('rref', 'RREF', latexCode, track))
+      track('linealalrl-solve', { op: 'rref', size: `${a.length}x${a[0].length}` })
+    } catch (err) {
+      setResultError(
+        resultRrefEl,
+        'Forma escalonada reducida (RREF)',
+        formatUiErrorMessage(err, 'No se pudo calcular la RREF.'),
+      )
+    }
   })
 
   // 4. Transpuesta y rango
@@ -1373,40 +1511,48 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
     if (!a) return
     opsEmptyHint.hidden = true
 
-    const tr = transpose(a)
-    const rg = rank(a)
-    const body = createResultFrame(
-      resultTrEl,
-      'Transpuesta y rango',
-      `Aᵀ (${tr.length}×${tr[0].length}) · rango = ${rg}`,
-    )
+    try {
+      const tr = transpose(a)
+      const rg = rank(a)
+      const body = createResultFrame(
+        resultTrEl,
+        'Transpuesta y rango',
+        `Aᵀ (${tr.length}×${tr[0].length}) · rango = ${rg}`,
+      )
 
-    const mathBox = document.createElement('div')
-    mathBox.className = 'la-result-math'
-    void renderLatex(`A^{\\mathsf{T}} = ${matrixToLatex(tr)}`, mathBox, {
-      displayMode: true,
-      fallbackText: `A^T =\n${matrixToString(tr)}`,
-    })
-    body.appendChild(mathBox)
+      const mathBox = document.createElement('div')
+      mathBox.className = 'la-result-math'
+      void renderLatex(`A^{\\mathsf{T}} = ${matrixToLatex(tr)}`, mathBox, {
+        displayMode: true,
+        fallbackText: `A^T =\n${matrixToString(tr)}`,
+      })
+      body.appendChild(mathBox)
 
-    const rankBox = document.createElement('div')
-    rankBox.className = 'la-result-meta-line'
-    rankBox.textContent = `Rango(A) = ${rg} (${rg} fila${rg === 1 ? '' : 's'} no nula${rg === 1 ? '' : 's'} en la RREF de A).`
-    body.appendChild(rankBox)
+      const rankBox = document.createElement('div')
+      rankBox.className = 'la-result-meta-line'
+      rankBox.textContent = `Rango(A) = ${rg} (${rg} fila${rg === 1 ? '' : 's'} no nula${rg === 1 ? '' : 's'} en la RREF de A).`
+      body.appendChild(rankBox)
 
-    const latexCode = [
-      LATEX_HEADER,
-      '',
-      '% Matriz de entrada',
-      `\\[ A = ${matrixToLatex(a)} \\]`,
-      '',
-      '% Resultado (transpuesta y rango desde la RREF)',
-      `\\[ A^{\\mathsf{T}} = ${matrixToLatex(tr)} \\]`,
-      `\\[ \\operatorname{rango}(A) = ${rg} \\]`,
-    ].join('\n')
+      const latexCode = [
+        LATEX_HEADER,
+        '',
+        '% Matriz de entrada',
+        `\\[ A = ${matrixToLatex(a)} \\]`,
+        '',
+        '% Resultado (transpuesta y rango desde la RREF)',
+        `\\[ A^{\\mathsf{T}} = ${matrixToLatex(tr)} \\]`,
+        `\\[ \\operatorname{rango}(A) = ${rg} \\]`,
+      ].join('\n')
 
-    body.appendChild(buildLatexCopyBlock('transpose-rank', 'Transpuesta y rango', latexCode, track))
-    track('linealalrl-solve', { op: 'transpose-rank', size: `${a.length}x${a[0].length}` })
+      body.appendChild(buildLatexCopyBlock('transpose-rank', 'Transpuesta y rango', latexCode, track))
+      track('linealalrl-solve', { op: 'transpose-rank', size: `${a.length}x${a[0].length}` })
+    } catch (err) {
+      setResultError(
+        resultTrEl,
+        'Transpuesta y rango',
+        formatUiErrorMessage(err, 'No se pudo calcular la transpuesta y rango.'),
+      )
+    }
   })
 
   // 5. Producto matricial A · B
@@ -1431,54 +1577,62 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
       return
     }
 
-    const prod = multiply(a, b)
-    const example = buildProductExampleFormula(a, b, prod)
-    const body = createResultFrame(
-      resultMulEl,
-      'Producto A · B',
-      `${a.length}×${a[0].length} · ${b.length}×${b[0].length} → ${prod.length}×${prod[0].length}`,
-    )
+    try {
+      const prod = multiply(a, b)
+      const example = buildProductExampleFormula(a, b, prod)
+      const body = createResultFrame(
+        resultMulEl,
+        'Producto A · B',
+        `${a.length}×${a[0].length} · ${b.length}×${b[0].length} → ${prod.length}×${prod[0].length}`,
+      )
 
-    const mathBox = document.createElement('div')
-    mathBox.className = 'la-result-math'
-    void renderLatex(`A \\cdot B = ${matrixToLatex(prod)}`, mathBox, {
-      displayMode: true,
-      fallbackText: `A * B =\n${matrixToString(prod)}`,
-    })
-    body.appendChild(mathBox)
+      const mathBox = document.createElement('div')
+      mathBox.className = 'la-result-math'
+      void renderLatex(`A \\cdot B = ${matrixToLatex(prod)}`, mathBox, {
+        displayMode: true,
+        fallbackText: `A * B =\n${matrixToString(prod)}`,
+      })
+      body.appendChild(mathBox)
 
-    const exHeading = document.createElement('h4')
-    exHeading.className = 'la-subheading'
-    exHeading.textContent = 'Ejemplo de cálculo (entrada c₁₁)'
-    body.appendChild(exHeading)
+      const exHeading = document.createElement('h4')
+      exHeading.className = 'la-subheading'
+      exHeading.textContent = 'Ejemplo de cálculo (entrada c₁₁)'
+      body.appendChild(exHeading)
 
-    const exBox = document.createElement('div')
-    exBox.className = 'la-result-math la-result-math--compact'
-    void renderLatex(example.tex, exBox, {
-      displayMode: true,
-      fallbackText: example.plain,
-    })
-    body.appendChild(exBox)
+      const exBox = document.createElement('div')
+      exBox.className = 'la-result-math la-result-math--compact'
+      void renderLatex(example.tex, exBox, {
+        displayMode: true,
+        fallbackText: example.plain,
+      })
+      body.appendChild(exBox)
 
-    const latexCode = [
-      LATEX_HEADER,
-      '',
-      '% Matrices de entrada',
-      `\\[ A = ${matrixToLatex(a)} \\]`,
-      `\\[ B = ${matrixToLatex(b)} \\]`,
-      '',
-      '% Resultado',
-      `\\[ A \\cdot B = ${matrixToLatex(prod)} \\]`,
-      '',
-      '% Procedimiento (ejemplo de la entrada c_{11})',
-      `\\[ ${example.tex} \\]`,
-    ].join('\n')
+      const latexCode = [
+        LATEX_HEADER,
+        '',
+        '% Matrices de entrada',
+        `\\[ A = ${matrixToLatex(a)} \\]`,
+        `\\[ B = ${matrixToLatex(b)} \\]`,
+        '',
+        '% Resultado',
+        `\\[ A \\cdot B = ${matrixToLatex(prod)} \\]`,
+        '',
+        '% Procedimiento (ejemplo de la entrada c_{11})',
+        `\\[ ${example.tex} \\]`,
+      ].join('\n')
 
-    body.appendChild(buildLatexCopyBlock('multiply', 'Producto A · B', latexCode, track))
-    track('linealalrl-solve', {
-      op: 'multiply',
-      size: `${a.length}x${a[0].length}*${b.length}x${b[0].length}`,
-    })
+      body.appendChild(buildLatexCopyBlock('multiply', 'Producto A · B', latexCode, track))
+      track('linealalrl-solve', {
+        op: 'multiply',
+        size: `${a.length}x${a[0].length}*${b.length}x${b[0].length}`,
+      })
+    } catch (err) {
+      setResultError(
+        resultMulEl,
+        'Producto A · B',
+        formatUiErrorMessage(err, 'No se pudo calcular el producto A · B.'),
+      )
+    }
   })
 
   // 6. Sistemas lineales Ax = b
@@ -1498,108 +1652,116 @@ export function mountMatrixUI(app: HTMLElement, track: TrackFn): void {
       setResultError(
         resultSysEl,
         'Sistema lineal Ax = b',
-        `Dimensiones incompatibles: A tiene ${a.length} filas pero el vector b tiene ${bVec.length} entradas.`,
+        `Dimensiones incompatibles: A tiene ${a.length} filas pero el vector b tiene ${bVec.length} entradas. Asegúrate de que el vector b tenga tantas entradas como filas tiene A.`,
       )
       return
     }
 
-    const augmented: Matrix = a.map((row, i) => [...row, bVec[i]])
-    const res = solveRref(a, bVec)
-    const tipoEtiqueta =
-      res.tipo === 'unica'
-        ? 'Solución única'
-        : res.tipo === 'infinitas'
-          ? 'Infinitas soluciones'
-          : 'Sin solución'
+    try {
+      const augmented: Matrix = a.map((row, i) => [...row, bVec[i]])
+      const res = solveRref(a, bVec)
+      const tipoEtiqueta =
+        res.tipo === 'unica'
+          ? 'Solución única'
+          : res.tipo === 'infinitas'
+            ? 'Infinitas soluciones'
+            : 'Sin solución'
 
-    const body = createResultFrame(
-      resultSysEl,
-      'Sistema lineal Ax = b',
-      `${tipoEtiqueta} · ${res.pasos.length} paso${res.pasos.length === 1 ? '' : 's'}`,
-    )
-
-    const badge = document.createElement('div')
-    badge.className = `la-sys-badge la-sys-badge--${res.tipo}`
-    badge.textContent = tipoEtiqueta
-    body.appendChild(badge)
-
-    let latexSolution: string
-    if (res.tipo === 'unica' && res.solucion) {
-      const colVec: Matrix = res.solucion.map((v) => [v])
-      const mathBox = document.createElement('div')
-      mathBox.className = 'la-result-math'
-      const varsTex = res.solucion.map((_, idx) => `x_${idx + 1}`).join(' \\\\ ')
-      void renderLatex(
-        `\\mathbf{x} = \\begin{bmatrix} ${varsTex} \\end{bmatrix} = ${matrixToLatex(colVec)}`,
-        mathBox,
-        {
-          displayMode: true,
-          fallbackText: res.solucion.map((v, idx) => `x${idx + 1} = ${ratToString(v)}`).join(', '),
-        },
+      const body = createResultFrame(
+        resultSysEl,
+        'Sistema lineal Ax = b',
+        `${tipoEtiqueta} · ${res.pasos.length} paso${res.pasos.length === 1 ? '' : 's'}`,
       )
-      body.appendChild(mathBox)
 
-      const hasFraction = res.solucion.some((v) => v.d !== 1n)
-      if (hasFraction) {
-        const approx = document.createElement('p')
-        approx.className = 'la-result-meta-line'
-        approx.textContent =
-          'Aproximación decimal: ' +
-          res.solucion.map((v, idx) => `x${idx + 1} ≈ ${ratToDecimal(v, 6)}`).join(', ')
-        body.appendChild(approx)
+      const badge = document.createElement('div')
+      badge.className = `la-sys-badge la-sys-badge--${res.tipo}`
+      badge.textContent = tipoEtiqueta
+      body.appendChild(badge)
+
+      let latexSolution: string
+      if (res.tipo === 'unica' && res.solucion) {
+        const colVec: Matrix = res.solucion.map((v) => [v])
+        const mathBox = document.createElement('div')
+        mathBox.className = 'la-result-math'
+        const varsTex = res.solucion.map((_, idx) => `x_${idx + 1}`).join(' \\\\ ')
+        void renderLatex(
+          `\\mathbf{x} = \\begin{bmatrix} ${varsTex} \\end{bmatrix} = ${matrixToLatex(colVec)}`,
+          mathBox,
+          {
+            displayMode: true,
+            fallbackText: res.solucion.map((v, idx) => `x${idx + 1} = ${ratToString(v)}`).join(', '),
+          },
+        )
+        body.appendChild(mathBox)
+
+        const hasFraction = res.solucion.some((v) => v.d !== 1n)
+        if (hasFraction) {
+          const approx = document.createElement('p')
+          approx.className = 'la-result-meta-line'
+          approx.textContent =
+            'Aproximación decimal: ' +
+            res.solucion.map((v, idx) => `x${idx + 1} ≈ ${ratToDecimal(v, 6)}`).join(', ')
+          body.appendChild(approx)
+        }
+
+        latexSolution = `\\[ \\mathbf{x} = ${matrixToLatex(colVec)} \\]`
+      } else if (res.tipo === 'infinitas' && res.libres) {
+        const freeVars = formatFreeVariables(res.libres)
+        const info = document.createElement('p')
+        info.className = 'la-result-meta-line'
+        info.textContent = `El sistema es compatible indeterminado. Variables libres: ${freeVars.plain}.`
+        body.appendChild(info)
+
+        const freeMath = document.createElement('div')
+        freeMath.className = 'la-result-math la-result-math--compact'
+        void renderLatex(`\\text{Variables libres: } ${freeVars.tex}`, freeMath, {
+          displayMode: false,
+          fallbackText: `Variables libres: ${freeVars.plain}`,
+        })
+        body.appendChild(freeMath)
+
+        latexSolution = `% Infinitas soluciones; variables libres: ${freeVars.tex}`
+      } else {
+        const info = document.createElement('p')
+        info.className = 'la-result-meta-line'
+        info.textContent =
+          'El sistema es incompatible (ninguna solución): en la RREF aparece una fila con todos los coeficientes en cero y término independiente distinto de cero.'
+        body.appendChild(info)
+        latexSolution = '% Sistema incompatible (sin solución).'
       }
 
-      latexSolution = `\\[ \\mathbf{x} = ${matrixToLatex(colVec)} \\]`
-    } else if (res.tipo === 'infinitas' && res.libres) {
-      const freeVars = formatFreeVariables(res.libres)
-      const info = document.createElement('p')
-      info.className = 'la-result-meta-line'
-      info.textContent = `El sistema es compatible indeterminado. Variables libres: ${freeVars.plain}.`
-      body.appendChild(info)
+      body.appendChild(
+        renderStepsElement(
+          res.pasos,
+          'La matriz aumentada [A | b] ya estaba en forma escalonada reducida (0 pasos).',
+        ),
+      )
 
-      const freeMath = document.createElement('div')
-      freeMath.className = 'la-result-math la-result-math--compact'
-      void renderLatex(`\\text{Variables libres: } ${freeVars.tex}`, freeMath, {
-        displayMode: false,
-        fallbackText: `Variables libres: ${freeVars.plain}`,
+      const latexCode = [
+        LATEX_HEADER,
+        '',
+        '% Matriz aumentada [A | b]',
+        `\\[ [A \\mid \\mathbf{b}] = ${matrixToLatex(augmented)} \\]`,
+        '',
+        '% Resultado',
+        latexSolution,
+        '',
+        '% Procedimiento (RREF de la aumentada)',
+        formatStepsLatex(res.pasos),
+      ].join('\n')
+
+      body.appendChild(buildLatexCopyBlock('solve', 'Sistema lineal Ax = b', latexCode, track))
+      track('linealalrl-solve', {
+        op: 'solve',
+        size: `${a.length}x${a[0].length}`,
+        result: res.tipo,
       })
-      body.appendChild(freeMath)
-
-      latexSolution = `% Infinitas soluciones; variables libres: ${freeVars.tex}`
-    } else {
-      const info = document.createElement('p')
-      info.className = 'la-result-meta-line'
-      info.textContent =
-        'El sistema es incompatible (ninguna solución): en la RREF aparece una fila con todos los coeficientes en cero y término independiente distinto de cero.'
-      body.appendChild(info)
-      latexSolution = '% Sistema incompatible (sin solución).'
+    } catch (err) {
+      setResultError(
+        resultSysEl,
+        'Sistema lineal Ax = b',
+        formatUiErrorMessage(err, 'No se pudo resolver el sistema Ax = b.'),
+      )
     }
-
-    body.appendChild(
-      renderStepsElement(
-        res.pasos,
-        'La matriz aumentada [A | b] ya estaba en forma escalonada reducida (0 pasos).',
-      ),
-    )
-
-    const latexCode = [
-      LATEX_HEADER,
-      '',
-      '% Matriz aumentada [A | b]',
-      `\\[ [A \\mid \\mathbf{b}] = ${matrixToLatex(augmented)} \\]`,
-      '',
-      '% Resultado',
-      latexSolution,
-      '',
-      '% Procedimiento (RREF de la aumentada)',
-      formatStepsLatex(res.pasos),
-    ].join('\n')
-
-    body.appendChild(buildLatexCopyBlock('solve', 'Sistema lineal Ax = b', latexCode, track))
-    track('linealalrl-solve', {
-      op: 'solve',
-      size: `${a.length}x${a[0].length}`,
-      result: res.tipo,
-    })
   })
 }

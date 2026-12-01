@@ -40,6 +40,7 @@ import {
   buildLatexCopyBlock,
   createMatrixGrid,
   createResultFrame,
+  formatUiErrorMessage,
   setResultError,
 } from './ui.ts'
 
@@ -196,6 +197,22 @@ export function verdictBadgeLabel(nivel: CondVerdictLevel): string {
   return 'Mal condicionada (κ ≥ 10⁴)'
 }
 
+export function formatEquilibrationImprovement(beforeKappa: number, afterKappa: number): string {
+  if (Number.isFinite(beforeKappa) && Number.isFinite(afterKappa) && afterKappa > 0) {
+    if (beforeKappa / afterKappa >= 1.05) {
+      return `Mejora: ${(beforeKappa / afterKappa).toPrecision(3)}× menor`
+    }
+    if (afterKappa / beforeKappa >= 1.05) {
+      return `Variación: ${(afterKappa / beforeKappa).toPrecision(3)}× mayor`
+    }
+    return 'Sin cambio significativo'
+  }
+  if (!Number.isFinite(beforeKappa) && Number.isFinite(afterKappa)) {
+    return `Mejora crítica: de numéricamente singular (∞) a κ ≈ ${formatCondNum(afterKappa)}`
+  }
+  return 'Matriz singular (el escalado no elimina la singularidad)'
+}
+
 function numMatrixToLatex(m: number[][]): string {
   const filas = m.map((row) => row.map(formatCondNumLatex).join(' & ')).join(' \\\\ ')
   return `\\begin{bmatrix} ${filas} \\end{bmatrix}`
@@ -285,7 +302,10 @@ export function mountConditionUI(app: HTMLElement, track: TrackFn): void {
     <div class="la-workspace">
       <section class="la-panel">
         <div class="la-panel-head">
-          <h2 class="la-panel-title">Matriz A (normas y condicionamiento)</h2>
+          <div>
+            <h2 class="la-panel-title">Matriz A (normas y condicionamiento)</h2>
+            <p class="la-tab-help">Dice si tu sistema es sensible a pequeños errores</p>
+          </div>
           <span class="la-panel-meta" id="cond-dim-meta"></span>
         </div>
 
@@ -396,8 +416,10 @@ export function mountConditionUI(app: HTMLElement, track: TrackFn): void {
   const allCards = [cardNorms, cardKappa, cardErrorEst, cardEquilibrate]
 
   let userErrBText = '1e-6'
+  let resultsAreStale = false
 
   function markResultsStale(): void {
+    resultsAreStale = true
     for (const card of allCards) {
       if (!card.hidden) {
         card.classList.add('is-stale')
@@ -406,13 +428,19 @@ export function mountConditionUI(app: HTMLElement, track: TrackFn): void {
           banner.className = 'la-stale-banner'
           banner.textContent =
             'Matriz modificada: pulsa «Calcular condicionamiento» para actualizar.'
-          card.prepend(banner)
+          const head = card.querySelector('.la-result-head')
+          if (head && head.nextSibling) {
+            card.insertBefore(banner, head.nextSibling)
+          } else {
+            card.appendChild(banner)
+          }
         }
       }
     }
   }
 
   function clearResultsStale(): void {
+    resultsAreStale = false
     for (const card of allCards) {
       card.classList.remove('is-stale')
       card.querySelector('.la-stale-banner')?.remove()
@@ -454,6 +482,7 @@ export function mountConditionUI(app: HTMLElement, track: TrackFn): void {
   updateDimMeta()
 
   function loadMatrixCells(cells: string[][], preset: ConditionPreset | null, customDesc?: string): void {
+    showEquilibration = false
     gridA.setValues(cells)
     updateDimMeta()
     if (preset) {
@@ -811,18 +840,14 @@ export function mountConditionUI(app: HTMLElement, track: TrackFn): void {
       cardEquilibrate,
       'Escalado: equilibrado de filas (D⁻¹ A)',
       `Cada fila dividida por su máximo absoluto · Norma ${meta.label}`,
+      () => {
+        showEquilibration = false
+      },
     )
 
     const summary = document.createElement('div')
     summary.className = 'la-residual-strip'
-    const improvementText =
-      Number.isFinite(beforeKappa) && Number.isFinite(afterKappa) && afterKappa > 0
-        ? beforeKappa / afterKappa >= 1.05
-          ? `Mejora: ${(beforeKappa / afterKappa).toPrecision(3)}× menor`
-          : afterKappa / beforeKappa >= 1.05
-            ? `Variación: ${(afterKappa / beforeKappa).toPrecision(3)}× mayor`
-            : 'Sin cambio significativo'
-        : 'Matriz singular (el escalado no elimina la singularidad)'
+    const improvementText = formatEquilibrationImprovement(beforeKappa, afterKappa)
 
     summary.innerHTML = `
       <span>κ antes (${meta.symbolPlain}): <code>${formatCondNum(beforeKappa)}</code></span>
@@ -945,13 +970,16 @@ export function mountConditionUI(app: HTMLElement, track: TrackFn): void {
 
     const a = readA.matriz
     if (!isSquare(a)) {
-      const msg = `La matriz A es ${a.length}×${a[0]?.length ?? 0} y no es cuadrada. El número de condición κ(A) = ‖A‖ · ‖A⁻¹‖ solo está definido para matrices cuadradas n×n.`
+      const msg = `La matriz A es ${a.length}×${a[0]?.length ?? 0} y no es cuadrada. El número de condición κ(A) = ‖A‖ · ‖A⁻¹‖ solo está definido para matrices cuadradas n×n. Iguala el número de filas y columnas para calcular el condicionamiento.`
+      lastComputed = null
+      showEquilibration = false
       showBannerError(inputErrorEl, msg)
       emptyHintEl.hidden = true
       resultsContainer.hidden = false
       clearResultsStale()
+      resultsAreStale = true
       for (const card of allCards) card.hidden = true
-      setResultError(cardKappa, 'Error: matriz no cuadrada', msg)
+      setResultError(cardKappa, 'Matriz no cuadrada', msg)
       return
     }
 
@@ -1011,10 +1039,10 @@ export function mountConditionUI(app: HTMLElement, track: TrackFn): void {
         showEquilibration = true
       }
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message.trim()
-          ? err.message
-          : 'No se pudo completar el análisis de condicionamiento.'
+      const msg = formatUiErrorMessage(
+        err,
+        'No se pudo completar el análisis de condicionamiento.',
+      )
       showBannerError(inputErrorEl, msg)
       if (!resultsContainer.hidden) {
         markResultsStale()
@@ -1041,7 +1069,7 @@ export function mountConditionUI(app: HTMLElement, track: TrackFn): void {
   btnSolve.addEventListener('click', () => runSolve(false))
   btnEquilibrate.addEventListener('click', () => runSolve(true))
   normSelect.addEventListener('change', () => {
-    if (lastComputed && !resultsContainer.hidden && !cardKappa.classList.contains('is-stale')) {
+    if (lastComputed && !resultsContainer.hidden && !resultsAreStale) {
       renderAllResults()
     }
   })

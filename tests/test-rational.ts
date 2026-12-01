@@ -107,8 +107,16 @@ check('parseRat("1e-3") = 1/1000', pSciNeg !== null && pSciNeg.eq(new Rat(1, 100
 const pSciPos = parseRat('2.5e2')
 check('parseRat("2.5e2") = 250', pSciPos !== null && pSciPos.eq(new Rat(250, 1)))
 
+// Regresión R2-0: decimales con coma (notación en español)
+const pComma1 = parseRat('0,5')
+check('parseRat("0,5") = 1/2', pComma1 !== null && pComma1.eq(new Rat(1, 2)))
+const pComma2 = parseRat('-1,25')
+check('parseRat("-1,25") = -5/4', pComma2 !== null && pComma2.eq(new Rat(-5, 4)))
+const pCommaSci = parseRat('1,5e-3')
+check('parseRat("1,5e-3") = 3/2000', pCommaSci !== null && pCommaSci.eq(new Rat(3, 2000)))
+
 // parseRat: casos inválidos -> null
-const invalidos = ['', '   ', 'abc', '1/0', '1/2/3', '.', '1e', '1e+', '--2', 'NaN', 'Infinity']
+const invalidos = ['', '   ', 'abc', '1/0', '1/2/3', '.', ',', '1,2,3', '1,2.3', '1,5/2', '1e', '1e+', '--2', 'NaN', 'Infinity']
 for (const texto of invalidos) {
   check(`parseRat("${texto}") devuelve null`, parseRat(texto) === null)
 }

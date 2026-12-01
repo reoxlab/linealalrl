@@ -1,6 +1,6 @@
 {
   "name": "linealalrl",
-  "version": "0.1.0",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "license": "GPL-3.0-or-later",
@@ -9,11 +9,13 @@
     "build": "tsc && vite build",
     "dev": "vite",
     "preview": "vite preview",
-    "test": "trap 'rm -f ./.tmp-test.mjs' EXIT; for f in tests/test-*.ts; do esbuild \"$f\" --bundle --platform=node --format=esm --outfile=./.tmp-test.mjs --log-level=error && node ./.tmp-test.mjs || exit 1; done"
+    "test": "trap 'rm -f ./.tmp-test.mjs' EXIT; for f in tests/test-*.ts; do esbuild \"$f\" --bundle --platform=node --format=esm --external:xlsx --outfile=./.tmp-test.mjs --log-level=error && node ./.tmp-test.mjs || exit 1; done"
   },
   "dependencies": {
     "katex": "^0.16.11",
-    "rl-ui": "github:reoxlab/rl-ui#c07066e6"
+    "rl-suggest": "git+https://github.com/reoxlab/rl-suggest.git#1e39e87b342679622336e11b12399122cd4e374a",
+    "rl-ui": "git+ssh://git@192.168.1.113:2222/fpena/rl-ui.git#5a582b592f1b3cafe74b36bc42e55f1cafec7422",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@types/katex": "^0.16.7",

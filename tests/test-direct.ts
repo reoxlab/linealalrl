@@ -10,7 +10,7 @@ import {
   qrSolve,
 } from '../src/direct.ts'
 import { type Matrix, identity, multiply } from '../src/matrix.ts'
-import { Rat } from '../src/rational.ts'
+import { Rat, parseRat } from '../src/rational.ts'
 
 let passed = 0
 let failed = 0
@@ -497,6 +497,145 @@ check(
 check(
   'directCompare rechaza b de longitud 3 con error español de dimensiones',
   throwsErrorMatching(() => directCompare(a2, bLong), (msg) => isSpanishDimsError(msg, 3)),
+)
+
+// 6.4 Regresión R2-0: desbordamiento float64 (p. ej. 1e400) en QR y directCompare no produce NaN
+const hugeRat = parseRat('1e400')!
+const aOverflow: Matrix = [
+  [hugeRat, Rat.ZERO],
+  [Rat.ZERO, Rat.ONE],
+]
+const bOverflow = vec([1, 1])
+
+check(
+  'R2-0: qrSolve rechaza entradas que desbordan float64 (1e400) con error en español en lugar de NaN',
+  throwsErrorMatching(
+    () => qrSolve(aOverflow, bOverflow),
+    (msg) => msg.toLowerCase().includes('no finito') || msg.toLowerCase().includes('rango'),
+  ),
+)
+
+const cmpOverflow = directCompare(aOverflow, bOverflow)
+const cmpQrRow = cmpOverflow.find((r) => r.clave === 'qr')
+const cmpGaussRow = cmpOverflow.find((r) => r.clave === 'gauss')
+check(
+  'R2-0: directCompare mantiene Gauss/LU exactos y marca QR como no aplicable con motivo en desbordamiento float64',
+  cmpGaussRow !== undefined &&
+    cmpGaussRow.aplicable &&
+    cmpQrRow !== undefined &&
+    !cmpQrRow.aplicable &&
+    typeof cmpQrRow.motivo === 'string' &&
+    cmpQrRow.motivo.length > 0,
+)
+
+// 6.5 R2-0 fix (H-01 y H-02): norma segura contra desbordamiento en QR, guarda de b y desbordamiento en x
+const r1e100 = parseRat('1e100')!
+const r2e100 = parseRat('2e100')!
+const qrDiag100 = qrSolve(
+  [
+    [r1e100, Rat.ZERO],
+    [Rat.ZERO, r1e100],
+  ],
+  [r1e100, r2e100],
+)
+check(
+  'R2-0 fix (H-01): qrSolve resuelve diagonal 2×2 con 1e100 -> x ≈ [1, 2]',
+  numVecClose(qrDiag100.x, [1, 2], 1e-10) && qrDiag100.residuo <= 1e86,
+  `x=[${qrDiag100.x.join(', ')}]`,
+)
+
+const r1e160 = parseRat('1e160')!
+const r2e160 = parseRat('2e160')!
+const rNeg1e160 = r1e160.neg()
+const qrDiag160 = qrSolve(
+  [
+    [r1e160, Rat.ZERO],
+    [Rat.ZERO, r1e160],
+  ],
+  [r1e160, r2e160],
+)
+check(
+  'R2-0 fix (H-01): qrSolve resuelve diagonal 2×2 con 1e160 sin diagnosticar falsa singularidad',
+  numVecClose(qrDiag160.x, [1, 2], 1e-10),
+  `x=[${qrDiag160.x.join(', ')}]`,
+)
+
+const qrNonDiag160 = qrSolve(
+  [
+    [r1e160, r1e160],
+    [r1e160, rNeg1e160],
+  ],
+  [r2e160, Rat.ZERO],
+)
+check(
+  'R2-0 fix (H-01): qrSolve aplica reflexión de Householder escalada en 2×2 no diagonal con 1e160 -> x ≈ [1, 1]',
+  numVecClose(qrNonDiag160.x, [1, 1], 1e-10),
+  `x=[${qrNonDiag160.x.join(', ')}]`,
+)
+
+const r15e308 = parseRat('1.5e308')!
+const rNeg15e308 = r15e308.neg()
+check(
+  'R2-0 fix (H-01): desbordamiento real en Householder (1.5e308) lanza error de desbordamiento en español y no de singularidad',
+  throwsErrorMatching(
+    () =>
+      qrSolve(
+        [
+          [r15e308, r15e308],
+          [r15e308, rNeg15e308],
+        ],
+        [r15e308, r15e308],
+      ),
+    (msg) => {
+      const lower = msg.toLowerCase()
+      return (
+        !lower.includes('singular') &&
+        (lower.includes('desbord') || lower.includes('demasiado grandes')) &&
+        lower.includes('punto flotante') &&
+        lower.includes('gauss o lu')
+      )
+    },
+  ),
+)
+
+check(
+  'R2-0 fix (H-02): qrSolve rechaza vector b no finito (1e400) con Error en español',
+  throwsErrorMatching(
+    () => qrSolve(a2, [hugeRat, Rat.ONE]),
+    (msg) => {
+      const lower = msg.toLowerCase()
+      return (
+        !lower.includes('singular') &&
+        lower.includes('vector b') &&
+        (lower.includes('no finito') || lower.includes('rango'))
+      )
+    },
+  ),
+)
+
+const rTiny200 = parseRat('1e-200')!
+const rBig200 = parseRat('1e200')!
+check(
+  'R2-0 fix (H-02): desbordamiento en sustitución regresiva de x lanza error de desbordamiento en español (no singularidad)',
+  throwsErrorMatching(
+    () =>
+      qrSolve(
+        [
+          [rTiny200, Rat.ZERO],
+          [Rat.ZERO, rTiny200],
+        ],
+        [rBig200, rBig200],
+      ),
+    (msg) => {
+      const lower = msg.toLowerCase()
+      return (
+        !lower.includes('singular') &&
+        lower.includes('desbord') &&
+        lower.includes('punto flotante') &&
+        lower.includes('gauss o lu')
+      )
+    },
+  ),
 )
 
 if (failed > 0) process.exit(1)

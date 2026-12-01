@@ -180,15 +180,40 @@ function transposeNum(a: number[][]): number[][] {
   )
 }
 
+function safeHypot(values: readonly number[]): number {
+  let maxAbs = 0
+  for (let i = 0; i < values.length; i++) {
+    const av = Math.abs(values[i])
+    if (!Number.isFinite(av)) return av
+    if (av > maxAbs) maxAbs = av
+  }
+  if (maxAbs === 0) return 0
+  let sumSq = 0
+  for (let i = 0; i < values.length; i++) {
+    const s = values[i] / maxAbs
+    sumSq += s * s
+  }
+  return maxAbs * Math.sqrt(sumSq)
+}
+
 function frobeniusDiff(a: number[][], b: number[][]): number {
+  let maxAbs = 0
+  for (let i = 0; i < a.length; i++) {
+    for (let j = 0; j < a[i].length; j++) {
+      const ad = Math.abs(a[i][j] - b[i][j])
+      if (!Number.isFinite(ad)) return ad
+      if (ad > maxAbs) maxAbs = ad
+    }
+  }
+  if (maxAbs === 0) return 0
   let sumSq = 0
   for (let i = 0; i < a.length; i++) {
     for (let j = 0; j < a[i].length; j++) {
-      const diff = a[i][j] - b[i][j]
-      sumSq += diff * diff
+      const s = (a[i][j] - b[i][j]) / maxAbs
+      sumSq += s * s
     }
   }
-  return Math.sqrt(sumSq)
+  return maxAbs * Math.sqrt(sumSq)
 }
 
 /**
@@ -288,16 +313,15 @@ export function gaussInverseNum(a: number[][]): number[][] | null {
 
 /** Norma euclidiana del residuo ‖Ax − b‖₂ en aritmética flotante. */
 export function residualNorm(a: Matrix, x: number[], b: Rat[]): number {
-  let sumSq = 0
+  const diffs = new Array<number>(a.length)
   for (let i = 0; i < a.length; i++) {
     let ax = 0
     for (let j = 0; j < a[i].length; j++) {
       ax += a[i][j].toNumber() * x[j]
     }
-    const diff = ax - b[i].toNumber()
-    sumSq += diff * diff
+    diffs[i] = ax - b[i].toNumber()
   }
-  return Math.sqrt(sumSq)
+  return safeHypot(diffs)
 }
 
 function formatBackSubExpr(
@@ -763,7 +787,18 @@ export function choleskySolve(a: Matrix, b: Rat[]): CholeskySolveResult {
  * A = Q · R, con Q ortogonal (QᵀQ = I) y R triangular superior.
  * Reutilizada tanto por `qrHouseholder` (módulo 1) como por la iteración QR (módulo 3).
  */
-export function qrHouseholderNum(aNum: number[][]): QrFactorResult {
+/**
+ * Núcleo compartido de la factorización QR numérica por reflexiones de
+ * Householder: A = Q · R, con Q ortogonal (QᵀQ = I) y R triangular superior.
+ * Si se pasa rhs, aplica Qᵀ a ese vector sobre la marcha y NO materializa
+ * Q (m×m) ni calcula el producto Q·R: útil cuando solo se necesita Qᵀb,
+ * como en mínimos cuadrados con m ≫ n. Sin rhs, devuelve Q, R y el residuo
+ * ‖A − QR‖_F como antes. No muta aNum ni rhs.
+ */
+function qrHouseholderComun(
+  aNum: number[][],
+  rhs?: number[],
+): { R: number[][]; Q: number[][] | null; qtb: number[] | null; residuoQR: number } {
   const m = aNum.length
   const n = m > 0 ? aNum[0].length : 0
   if (m === 0 || n === 0) {
@@ -779,41 +814,94 @@ export function qrHouseholderNum(aNum: number[][]): QrFactorResult {
       `La factorización QR requiere al menos tantas filas como columnas (m ≥ n); recibida ${m}×${n}.`,
     )
   }
+  for (let i = 0; i < m; i++) {
+    for (let j = 0; j < n; j++) {
+      if (!Number.isFinite(aNum[i][j])) {
+        throw new Error(
+          `La matriz A contiene un valor fuera de rango o no finito en (${i + 1}, ${j + 1}) para la factorización QR numérica.`,
+        )
+      }
+    }
+  }
+  if (rhs !== undefined) {
+    if (rhs.length !== m) {
+      throw new Error(`El vector rhs tiene ${rhs.length} entradas, pero A tiene ${m} filas.`)
+    }
+    for (let i = 0; i < m; i++) {
+      if (!Number.isFinite(rhs[i])) {
+        throw new Error(`El vector rhs contiene un valor no finito en la posición ${i + 1}.`)
+      }
+    }
+  }
 
   const R = aNum.map((row) => row.slice())
-  const Q = identityNum(m)
+  // Sin rhs se acumula Q (m×m); con rhs solo se transforma una copia del vector.
+  const Q = rhs === undefined ? identityNum(m) : null
+  const qtb = rhs === undefined ? null : rhs.slice()
 
   const limit = Math.min(m - 1, n)
   for (let k = 0; k < limit; k++) {
     const len = m - k
     const x = new Array<number>(len)
+    let colMax = 0
+    let subdiagMax = 0
+    for (let i = 0; i < len; i++) {
+      const val = R[k + i][k]
+      x[i] = val
+      const av = Math.abs(val)
+      if (av > colMax) colMax = av
+      if (i > 0 && av > subdiagMax) subdiagMax = av
+    }
+    if (colMax === 0 || subdiagMax === 0) continue
+
+    // Escalar por colMax evita desbordamiento (p. ej. (1e160)^2 -> Infinity) y subdesbordamiento.
+    const xs = new Array<number>(len)
     let normSq = 0
     for (let i = 0; i < len; i++) {
-      x[i] = R[k + i][k]
-      normSq += x[i] * x[i]
+      const s = x[i] / colMax
+      xs[i] = s
+      normSq += s * s
     }
-    const normX = Math.sqrt(normSq)
-    if (normX === 0) continue
+    const normXs = Math.sqrt(normSq)
+    if (normXs === 0) continue
 
-    const alpha = x[0] >= 0 ? -normX : normX
-    const v = x.slice()
-    v[0] = x[0] - alpha
+    const alpha = xs[0] >= 0 ? -normXs : normXs
+    const v = xs.slice()
+    v[0] = xs[0] - alpha
 
     let normV2 = 0
     for (let i = 0; i < len; i++) {
       normV2 += v[i] * v[i]
     }
-    if (normV2 === 0) continue
+    const normV = Math.sqrt(normV2)
+    if (normV === 0) continue
 
-    // Aplicar H_k a R por la izquierda: R <- H_k R
+    // Vector unitario de Householder u = v / ‖v‖₂ (H_k = I − 2 u uᵀ)
+    const u = new Array<number>(len)
+    for (let i = 0; i < len; i++) {
+      u[i] = v[i] / normV
+    }
+
+    // Aplicar H_k a R por la izquierda: R <- H_k R (restando dot·u dos veces para evitar desbordar 2·dot)
     for (let j = k; j < n; j++) {
       let dot = 0
       for (let i = 0; i < len; i++) {
-        dot += v[i] * R[k + i][j]
+        dot += u[i] * R[k + i][j]
       }
-      const scale = (2 * dot) / normV2
+      if (!Number.isFinite(dot)) {
+        throw new Error(
+          'La factorización QR numérica desbordó el rango de punto flotante: los números son demasiado grandes para las reflexiones de Householder; usa Gauss o LU exactos.',
+        )
+      }
       for (let i = 0; i < len; i++) {
-        R[k + i][j] -= scale * v[i]
+        const delta = dot * u[i]
+        const nextVal = R[k + i][j] - delta - delta
+        if (!Number.isFinite(nextVal)) {
+          throw new Error(
+            'La factorización QR numérica desbordó el rango de punto flotante: los números son demasiado grandes para las reflexiones de Householder; usa Gauss o LU exactos.',
+          )
+        }
+        R[k + i][j] = nextVal
       }
     }
 
@@ -822,15 +910,45 @@ export function qrHouseholderNum(aNum: number[][]): QrFactorResult {
       R[i][k] = 0
     }
 
-    // Acumular Q <- Q H_k por la derecha
-    for (let i = 0; i < m; i++) {
+    if (qtb !== null) {
+      // Aplicar H_k al vector: qtb[k..] <- H_k · qtb[k..]. H_k es simétrica,
+      // así que es la misma operación que sobre una columna de R.
       let dot = 0
-      for (let j = 0; j < len; j++) {
-        dot += Q[i][k + j] * v[j]
+      for (let i = 0; i < len; i++) {
+        dot += u[i] * qtb[k + i]
       }
-      const scale = (2 * dot) / normV2
-      for (let j = 0; j < len; j++) {
-        Q[i][k + j] -= scale * v[j]
+      if (!Number.isFinite(dot)) {
+        throw new Error(
+          'La factorización QR numérica desbordó el rango de punto flotante: los números son demasiado grandes para las reflexiones de Householder; usa Gauss o LU exactos.',
+        )
+      }
+      for (let i = 0; i < len; i++) {
+        const delta = dot * u[i]
+        const nextVal = qtb[k + i] - delta - delta
+        if (!Number.isFinite(nextVal)) {
+          throw new Error(
+            'La factorización QR numérica desbordó el rango de punto flotante: los números son demasiado grandes para las reflexiones de Householder; usa Gauss o LU exactos.',
+          )
+        }
+        qtb[k + i] = nextVal
+      }
+    } else if (Q !== null) {
+      // Acumular Q <- Q H_k por la derecha
+      for (let i = 0; i < m; i++) {
+        let dot = 0
+        for (let j = 0; j < len; j++) {
+          dot += Q[i][k + j] * u[j]
+        }
+        const scale = 2 * dot
+        for (let j = 0; j < len; j++) {
+          const nextVal = Q[i][k + j] - scale * u[j]
+          if (!Number.isFinite(nextVal)) {
+            throw new Error(
+              'La factorización QR numérica desbordó el rango de punto flotante: los números son demasiado grandes para las reflexiones de Householder; usa Gauss o LU exactos.',
+            )
+          }
+          Q[i][k + j] = nextVal
+        }
       }
     }
   }
@@ -842,15 +960,47 @@ export function qrHouseholderNum(aNum: number[][]): QrFactorResult {
       for (let j = k; j < n; j++) {
         R[k][j] = R[k][j] === 0 ? 0 : -R[k][j]
       }
-      for (let i = 0; i < m; i++) {
-        Q[i][k] = Q[i][k] === 0 ? 0 : -Q[i][k]
+      if (qtb !== null) {
+        // Cambiar el signo de la columna k de Q equivale a cambiar el de (Qᵀb)[k].
+        qtb[k] = qtb[k] === 0 ? 0 : -qtb[k]
+      } else if (Q !== null) {
+        for (let i = 0; i < m; i++) {
+          Q[i][k] = Q[i][k] === 0 ? 0 : -Q[i][k]
+        }
       }
     }
   }
 
-  const qrProd = matMulNum(Q, R)
-  const residuoQR = frobeniusDiff(aNum, qrProd)
-  return { Q, R, residuoQR }
+  // Sin Q no hay producto Q·R que verificar: el residuo queda sin definir.
+  const residuoQR = Q !== null ? frobeniusDiff(aNum, matMulNum(Q, R)) : Number.NaN
+  return { R, Q, qtb, residuoQR }
+}
+
+/**
+ * Factorización QR numérica mediante reflexiones de Householder sobre matriz flotante:
+ * A = Q · R, con Q ortogonal (QᵀQ = I) y R triangular superior.
+ * Reutilizada tanto por `qrHouseholder` (módulo 1) como por la iteración QR (módulo 3).
+ */
+export function qrHouseholderNum(aNum: number[][]): QrFactorResult {
+  const { Q, R, residuoQR } = qrHouseholderComun(aNum)
+  // Sin rhs, el núcleo siempre materializa Q.
+  return { Q: Q!, R, residuoQR }
+}
+
+/**
+ * Factorización QR numérica con el vector Qᵀb incluido: aplica las mismas
+ * reflexiones de Householder a b sin materializar Q (m×m) ni calcular Q·R,
+ * por lo que cuesta O(mn) en vez de O(m²n) cuando m ≫ n. Devuelve R
+ * triangular superior y qtb = Qᵀb (m entradas); solo las primeras n se usan
+ * para resolver Rx = Qᵀb por sustitución hacia atrás. No muta aNum ni b.
+ */
+export function qrHouseholderRhsNum(
+  aNum: number[][],
+  b: number[],
+): { R: number[][]; qtb: number[] } {
+  const { R, qtb } = qrHouseholderComun(aNum, b)
+  // Con rhs, el núcleo siempre devuelve qtb.
+  return { R, qtb: qtb! }
 }
 
 /**
@@ -886,6 +1036,11 @@ export function qrSolve(a: Matrix, b: Rat[]): QrSolveResult {
 
   let maxDiag = 0
   for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(R[i][i])) {
+      throw new Error(
+        'La factorización QR numérica produjo valores fuera de rango: los números son demasiado grandes para el cálculo en punto flotante (desbordamiento numérico); usa Gauss o LU exactos.',
+      )
+    }
     const d = Math.abs(R[i][i])
     if (d > maxDiag) maxDiag = d
   }
@@ -900,11 +1055,23 @@ export function qrSolve(a: Matrix, b: Rat[]): QrSolveResult {
   }
 
   const bNum = vectorToNumbers(b)
+  for (let i = 0; i < n; i++) {
+    if (!Number.isFinite(bNum[i])) {
+      throw new Error(
+        `El vector b contiene un valor fuera de rango o no finito en la fila ${i + 1} para la solución numérica por QR.`,
+      )
+    }
+  }
   const qtb = new Array<number>(n).fill(0)
   for (let i = 0; i < n; i++) {
     let suma = 0
     for (let j = 0; j < n; j++) {
       suma += Q[j][i] * bNum[j]
+    }
+    if (!Number.isFinite(suma)) {
+      throw new Error(
+        'La solución numérica por QR desbordó el rango de punto flotante; usa Gauss o LU exactos.',
+      )
     }
     qtb[i] = suma
   }
@@ -916,6 +1083,11 @@ export function qrSolve(a: Matrix, b: Rat[]): QrSolveResult {
       suma += R[i][j] * x[j]
     }
     x[i] = (qtb[i] - suma) / R[i][i]
+    if (!Number.isFinite(x[i])) {
+      throw new Error(
+        'La solución numérica por QR desbordó el rango de punto flotante; usa Gauss o LU exactos.',
+      )
+    }
   }
 
   const residuo = residualNorm(a, x, b)
@@ -930,7 +1102,7 @@ function approxOpsLabel(n: number, formula: string, mults: number): string {
 /**
  * Resuelve el mismo sistema Ax = b con Gauss, LU, Cholesky (si aplica) y QR,
  * devolviendo una tabla comparativa con solución, residuo, costo aproximado y recomendación de uso.
- * Si Cholesky no aplica, incluye el motivo en su fila en lugar de fallar.
+ * Si Cholesky o QR numérico no aplican, incluye el motivo en su fila en lugar de fallar.
  */
 export function directCompare(a: Matrix, b: Rat[]): DirectCompareRow[] {
   const n = assertSystemDims(a, b, 'El comparador de solucionadores directos')
@@ -939,7 +1111,17 @@ export function directCompare(a: Matrix, b: Rat[]): DirectCompareRow[] {
   const gauss = gaussSolve(a, b)
   const lu = luSolve(a, b)
   const chol = choleskySolve(a, b)
-  const qr = qrSolve(a, b)
+  let qr: QrSolveResult | { error: string }
+  try {
+    qr = qrSolve(a, b)
+  } catch (err) {
+    qr = {
+      error:
+        err instanceof Error && err.message.trim()
+          ? err.message
+          : 'No se pudo completar la factorización QR numérica.',
+    }
+  }
 
   const rows: DirectCompareRow[] = [
     {
@@ -990,17 +1172,30 @@ export function directCompare(a: Matrix, b: Rat[]): DirectCompareRow[] {
           cuandoUsar:
             'Matrices simétricas definidas positivas (SPD): cuesta la mitad que LU y es estable sin pivoteo.',
         },
-    {
-      metodo: 'QR (Householder)',
-      clave: 'qr',
-      aplicable: true,
-      x: qr.x,
-      exacto: false,
-      residuo: qr.residuo,
-      operaciones: approxOpsLabel(n, '~2n³/3', (2 * n3) / 3),
-      cuandoUsar:
-        'Sistemas mal condicionados o mínimos cuadrados: las reflexiones ortogonales preservan la norma y mejoran la estabilidad.',
-    },
+    'error' in qr
+      ? {
+          metodo: 'QR (Householder)',
+          clave: 'qr',
+          aplicable: false,
+          motivo: qr.error,
+          x: [],
+          exacto: false,
+          residuo: Number.NaN,
+          operaciones: approxOpsLabel(n, '~2n³/3', (2 * n3) / 3),
+          cuandoUsar:
+            'Sistemas mal condicionados o mínimos cuadrados: las reflexiones ortogonales preservan la norma y mejoran la estabilidad.',
+        }
+      : {
+          metodo: 'QR (Householder)',
+          clave: 'qr',
+          aplicable: true,
+          x: qr.x,
+          exacto: false,
+          residuo: qr.residuo,
+          operaciones: approxOpsLabel(n, '~2n³/3', (2 * n3) / 3),
+          cuandoUsar:
+            'Sistemas mal condicionados o mínimos cuadrados: las reflexiones ortogonales preservan la norma y mejoran la estabilidad.',
+        },
   ]
 
   return rows

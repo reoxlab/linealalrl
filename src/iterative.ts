@@ -92,19 +92,43 @@ function assertIterativeInputs(
   return n
 }
 
-/** Norma euclidiana del residuo ‖Ax − b‖₂. */
+export interface ConjugateGradientOptions {
+  /**
+   * Si es true, omite la verificación Cholesky previa O(n³/6).
+   * Si durante la iteración se detecta curvatura pᵀAp ≤ 0 o no finita,
+   * se lanza un Error en español indicando que la matriz no parece definida positiva.
+   */
+  skipSpdCheck?: boolean
+}
+
+/**
+ * Norma euclidiana del residuo ‖Ax − b‖₂ con acumulación segura contra desbordamiento
+ * mediante escalado por el máximo absoluto (evita desbordamientos intermedios para
+ * diferencias con magnitudes > 1e154).
+ */
 export function residualNorm2(a: number[][], x: number[], b: number[]): number {
-  let sumSq = 0
-  for (let i = 0; i < a.length; i++) {
+  const n = a.length
+  let maxAbs = 0
+  const diffs = new Array<number>(n)
+  for (let i = 0; i < n; i++) {
     let ax = 0
     const row = a[i]
     for (let j = 0; j < row.length; j++) {
       ax += row[j] * x[j]
     }
     const diff = ax - b[i]
-    sumSq += diff * diff
+    diffs[i] = diff
+    const ad = Math.abs(diff)
+    if (!Number.isFinite(ad)) return ad
+    if (ad > maxAbs) maxAbs = ad
   }
-  return Math.sqrt(sumSq)
+  if (maxAbs === 0) return 0
+  let sumSq = 0
+  for (let i = 0; i < n; i++) {
+    const s = diffs[i] / maxAbs
+    sumSq += s * s
+  }
+  return maxAbs * Math.sqrt(sumSq)
 }
 
 function dot(u: number[], v: number[]): number {
@@ -329,10 +353,14 @@ export function conjugateGradient(
   x0: number[],
   tol: number,
   maxIter: number,
+  options?: boolean | ConjugateGradientOptions,
 ): IterResult | { error: string } {
-  const spd = verifySpdCholesky(a, 'El gradiente conjugado')
-  if (!spd.ok) {
-    return { error: spd.error }
+  const skipSpd = typeof options === 'boolean' ? options : (options?.skipSpdCheck ?? false)
+  if (!skipSpd) {
+    const spd = verifySpdCholesky(a, 'El gradiente conjugado')
+    if (!spd.ok) {
+      return { error: spd.error }
+    }
   }
 
   const n = assertIterativeInputs(a, b, x0, tol, maxIter, 'El gradiente conjugado')
@@ -370,6 +398,11 @@ export function conjugateGradient(
 
     const pAp = dot(p, ap)
     if (!Number.isFinite(pAp) || pAp <= 0) {
+      if (skipSpd) {
+        throw new Error(
+          `La matriz no parece definida positiva: la curvatura pᵀAp resultó ${pAp} (≤ 0 o no finita) en la iteración ${k}.`,
+        )
+      }
       return {
         x: x.slice(),
         iteraciones,

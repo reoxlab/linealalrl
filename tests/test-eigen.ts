@@ -18,6 +18,7 @@ import {
 } from '../src/eigen.ts'
 import { type Matrix, fromStrings } from '../src/matrix.ts'
 import { Rat, ratToString } from '../src/rational.ts'
+import { formatUiErrorMessage } from '../src/ui.ts'
 import {
   NON_RATIONAL_MULT_NOTE,
   describeJacobiBadge,
@@ -571,6 +572,18 @@ check(
       'No se pudo completar el cálculo.' &&
     formatEigenErrorMessage(new Error('Division by zero')) === 'No se pudo completar el cálculo.' &&
     formatEigenErrorMessage('fallo sin Error') === 'No se pudo completar el cálculo.',
+)
+
+check(
+  'UI formatUiErrorMessage usa respaldo personalizado ante TypeError/RangeError/errores en inglés y preserva español',
+  formatUiErrorMessage(new TypeError('Cannot read x'), 'Fallo de respaldo.') ===
+    'Fallo de respaldo.' &&
+    formatUiErrorMessage(new RangeError('Maximum call stack'), 'Fallo de respaldo.') ===
+      'Fallo de respaldo.' &&
+    formatUiErrorMessage(new Error('Unexpected token'), 'Fallo de respaldo.') ===
+      'Fallo de respaldo.' &&
+    formatUiErrorMessage(new Error('El vector b contiene un valor no finito.'), 'Fallo de respaldo.') ===
+      'El vector b contiene un valor no finito.',
 )
 
 const partialNotice = formatIncompleteRationalNotice(1, 3)

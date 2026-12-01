@@ -47,6 +47,7 @@ import {
   buildLatexCopyBlock,
   createMatrixGrid,
   createResultFrame,
+  formatUiErrorMessage,
   setResultError,
 } from './ui.ts'
 
@@ -142,30 +143,12 @@ export function formatNumLatex(v: number): string {
   return `${mantissa} \\times 10^{${exp}}`
 }
 
-const DEFAULT_CALC_ERROR = 'No se pudo completar el cálculo.'
-
 /**
  * Devuelve un mensaje en español seguro para mostrar al usuario tras una excepción del núcleo.
- * Conserva `err.message` si ya viene redactado en español; en caso contrario usa un texto genérico.
+ * Delega en el helper general `formatUiErrorMessage` manteniendo la API exportada.
  */
 export function formatEigenErrorMessage(err: unknown): string {
-  if (!(err instanceof Error)) return DEFAULT_CALC_ERROR
-  if (
-    err instanceof TypeError ||
-    err instanceof RangeError ||
-    err instanceof ReferenceError ||
-    err instanceof SyntaxError
-  ) {
-    return DEFAULT_CALC_ERROR
-  }
-  const msg = err.message.trim()
-  if (!msg) return DEFAULT_CALC_ERROR
-  const looksSpanish =
-    /[áéíóúüñ¡¿]/i.test(msg) ||
-    /\b(la|el|las|los|una|se|del|en|por|para|con|es|son|requiere|debe|puede|pudo|matriz|valor|cero|finito|finita|cuadrada|positiva|positivo|entero|dimensiones|incompatibles|recibido|recibida)\b/i.test(
-      msg,
-    )
-  return looksSpanish ? msg : DEFAULT_CALC_ERROR
+  return formatUiErrorMessage(err)
 }
 
 export function formatRootWithMultiplicity(
@@ -312,7 +295,10 @@ export function mountEigenUI(app: HTMLElement, track: TrackFn): void {
     <div class="la-workspace">
       <section class="la-panel">
         <div class="la-panel-head">
-          <h2 class="la-panel-title">Matriz A (valores y vectores propios)</h2>
+          <div>
+            <h2 class="la-panel-title">Matriz A (valores y vectores propios)</h2>
+            <p class="la-tab-help">Encuentra los valores y vectores propios</p>
+          </div>
           <span class="la-panel-meta" id="eigen-dim-meta"></span>
         </div>
 
@@ -663,6 +649,7 @@ export function mountEigenUI(app: HTMLElement, track: TrackFn): void {
     const [rows] = gridA.getSize()
     x0Values = defaultX0(rows)
     renderX0(rows)
+    showBannerError(inputErrorEl, null)
     markResultsStale()
   })
 
@@ -1070,7 +1057,10 @@ export function mountEigenUI(app: HTMLElement, track: TrackFn): void {
         const moreBtn = document.createElement('button')
         moreBtn.type = 'button'
         moreBtn.className = 'la-btn la-btn--sm'
-        moreBtn.textContent = `Mostrar las ${remaining} iteraciones restantes`
+        moreBtn.textContent =
+          remaining === 1
+            ? 'Mostrar la iteración restante'
+            : `Mostrar las ${remaining} iteraciones restantes`
         moreBtn.addEventListener('click', () => {
           appendRows(initial, res.iteraciones.length)
           moreBar.remove()
@@ -1233,13 +1223,13 @@ export function mountEigenUI(app: HTMLElement, track: TrackFn): void {
 
     const a = readA.matriz
     if (!isSquare(a)) {
-      const msg = `La matriz A es ${a.length}×${a[0]?.length ?? 0} y no es cuadrada. Los valores y vectores propios solo están definidos para matrices cuadradas n×n.`
+      const msg = `La matriz A es ${a.length}×${a[0]?.length ?? 0} y no es cuadrada. Los valores y vectores propios solo están definidos para matrices cuadradas n×n. Iguala el número de filas y columnas para calcularlos.`
       showBannerError(inputErrorEl, msg)
       emptyHintEl.hidden = true
       resultsContainer.hidden = false
       clearResultsStale()
       for (const card of allCards) card.hidden = true
-      setResultError(cardPoly, 'Error: matriz no cuadrada', msg)
+      setResultError(cardPoly, 'Matriz no cuadrada', msg)
       return
     }
 
@@ -1253,14 +1243,20 @@ export function mountEigenUI(app: HTMLElement, track: TrackFn): void {
     const shiftRaw = shiftInput.value.trim()
     const shiftVal = shiftRaw === '' ? 0 : parseNumericField(shiftRaw)
     if (shiftVal === null) {
-      showBannerError(inputErrorEl, 'El desplazamiento σ debe ser un número real finito (o 0).')
+      showBannerError(
+        inputErrorEl,
+        'El desplazamiento σ debe ser un número real finito (o 0). Escribe un número como 0, 2 o -1.5.',
+      )
       shiftInput.focus()
       return
     }
 
     const tolVal = parseNumericField(tolInput.value)
     if (tolVal === null || tolVal <= 0) {
-      showBannerError(inputErrorEl, 'La tolerancia debe ser un número positivo (por ejemplo, 1e-8).')
+      showBannerError(
+        inputErrorEl,
+        'La tolerancia debe ser un número positivo (por ejemplo, 1e-8). Corrige el valor para continuar.',
+      )
       tolInput.focus()
       return
     }
@@ -1269,7 +1265,7 @@ export function mountEigenUI(app: HTMLElement, track: TrackFn): void {
     if (!Number.isInteger(maxIterVal) || maxIterVal < 1 || maxIterVal > 5000) {
       showBannerError(
         inputErrorEl,
-        'El máximo de iteraciones debe ser un entero entre 1 y 5000.',
+        'El máximo de iteraciones debe ser un entero entre 1 y 5000. Ajusta el número para continuar.',
       )
       maxIterInput.focus()
       return

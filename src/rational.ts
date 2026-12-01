@@ -175,7 +175,7 @@ const MAX_ABS_EXP = 10000
  * Devuelve `null` si el texto no representa un número válido.
  */
 export function parseRat(texto: string): Rat | null {
-  const limpio = texto.trim().replace(/−/g, '-')
+  let limpio = texto.trim().replace(/−/g, '-')
   if (limpio.length === 0) return null
 
   const fracMatch = FRAC_RE.exec(limpio)
@@ -184,6 +184,14 @@ export function parseRat(texto: string): Rat | null {
     const den = BigInt(fracMatch[2])
     if (den === 0n) return null
     return new Rat(num, den)
+  }
+
+  // Aceptar coma decimal única en ausencia de punto o barra (p. ej. "0,5", "-1,25", "1,5e-3")
+  if (limpio.includes(',') && !limpio.includes('.') && !limpio.includes('/')) {
+    const firstComma = limpio.indexOf(',')
+    if (firstComma === limpio.lastIndexOf(',')) {
+      limpio = limpio.slice(0, firstComma) + '.' + limpio.slice(firstComma + 1)
+    }
   }
 
   const decMatch = DEC_SCI_RE.exec(limpio)

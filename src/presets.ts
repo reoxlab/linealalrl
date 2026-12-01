@@ -71,6 +71,17 @@ export const PRESETS: readonly MatrixPreset[] = [
     ],
     vector: ['-4', '-11', '22'],
   },
+  {
+    id: 'matriz-4x4',
+    nombre: 'Matriz 4×4',
+    descripcion: 'Matriz 4×4 invertible (det = 19): ideal para probar determinante, inversa, RREF y transpuesta con un clic.',
+    a: [
+      ['2', '1', '0', '1'],
+      ['1', '3', '2', '0'],
+      ['0', '2', '4', '1'],
+      ['1', '0', '1', '3'],
+    ],
+  },
 ]
 
 export function presetToMatrices(preset: MatrixPreset): {

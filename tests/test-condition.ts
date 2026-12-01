@@ -14,7 +14,12 @@ import {
 } from '../src/condition.ts'
 import { gaussInverseNum } from '../src/direct.ts'
 import { fromStrings, det } from '../src/matrix.ts'
-import { formatCondNum, formatCondNumLatex, verdictBadgeLabel } from '../src/uiCondition.ts'
+import {
+  formatCondNum,
+  formatCondNumLatex,
+  formatEquilibrationImprovement,
+  verdictBadgeLabel,
+} from '../src/uiCondition.ts'
 
 let passed = 0
 let failed = 0
@@ -397,6 +402,25 @@ check(
     formatCondNumLatex(Number.POSITIVE_INFINITY) === '\\infty' &&
     formatCondNumLatex(1e-6) === '1 \\times 10^{-6}' &&
     verdictBadgeLabel('bien').includes('Bien'),
+)
+
+// Regresión R2-0: equilibrado que rescata una matriz numéricamente singular (κ antes = ∞, κ después finito)
+check(
+  'R2-0: formatEquilibrationImprovement distingue rescate desde ∞ frente a matriz singular',
+  formatEquilibrationImprovement(Number.POSITIVE_INFINITY, 1).includes('Mejora crítica') &&
+    !formatEquilibrationImprovement(Number.POSITIVE_INFINITY, 1).includes('Matriz singular') &&
+    formatEquilibrationImprovement(Number.POSITIVE_INFINITY, Number.POSITIVE_INFINITY).includes('Matriz singular') &&
+    formatEquilibrationImprovement(1000, 2).includes('Mejora:') &&
+    formatEquilibrationImprovement(2, 2).includes('Sin cambio'),
+)
+
+// R2-0 fix (H-04): casos borde de empeoramiento y divergencia a infinito
+const eqWorse = formatEquilibrationImprovement(1, 100)
+const eqToInf = formatEquilibrationImprovement(10, Number.POSITIVE_INFINITY)
+check(
+  'R2-0 fix (H-04): formatEquilibrationImprovement cubre empeoramiento (1 -> 100) y divergencia a ∞ (10 -> ∞)',
+  eqWorse === 'Variación: 100× mayor' && eqToInf.includes('Matriz singular'),
+  `worse="${eqWorse}", toInf="${eqToInf}"`,
 )
 
 console.log(`\ncondition: ${passed} comprobaciones pasaron${failed ? `, ${failed} fallaron` : ''}.`)

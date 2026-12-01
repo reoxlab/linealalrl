@@ -10,6 +10,7 @@ import {
   residualNorm2,
   sor,
 } from '../src/iterative.ts'
+import { formatIterConvergenceBadge } from '../src/uiIterative.ts'
 
 let passed = 0
 let failed = 0
@@ -605,6 +606,55 @@ check(
       () => conjugateGradient(aSpd3, bSpd3, [0, 0], 1e-6, 10),
       (m) => m.toLowerCase().includes('dimensiones incompatibles'),
     ),
+)
+
+// 10. Regresión R2-0: etiqueta de convergencia en 0 iteraciones, divergencia temprana y maxIter
+check(
+  'R2-0: formatIterConvergenceBadge distingue 0 iteraciones, divergencia temprana y tope maxIter',
+  formatIterConvergenceBadge(false, 0, 100, 1e-6).includes('0 iteraciones') &&
+    !formatIterConvergenceBadge(false, 0, 100, 1e-6).includes('tras 100') &&
+    formatIterConvergenceBadge(false, 12, 100, 1e-6).includes('12 de 100') &&
+    formatIterConvergenceBadge(false, 100, 100, 1e-6).includes('tras 100 iteraciones') &&
+    formatIterConvergenceBadge(true, 1, 100, 1e-6).includes('1 iteración') &&
+    formatIterConvergenceBadge(true, 5, 100, 1e-6).includes('5 iteraciones'),
+)
+
+// 11. H-01: Gradiente conjugado con skipSpdCheck y detección dinámica de pᵀAp ≤ 0
+const rCgSkipSpd = conjugateGradient(aSpd3, bSpd3, [0, 0, 0], 1e-10, 50, { skipSpdCheck: true })
+check(
+  'H-01: conjugateGradient con skipSpdCheck: true resuelve sistema SPD y converge',
+  'convergio' in rCgSkipSpd &&
+    rCgSkipSpd.convergio &&
+    vecClose(rCgSkipSpd.x, [1, 2, -1], 1e-8),
+)
+check(
+  'H-01: conjugateGradient con skipSpdCheck: true lanza Error dinámico si pᵀAp ≤ 0',
+  throwsErrorMatching(
+    () => conjugateGradient([[-1, 0], [0, -1]], [1, 1], [0, 0], 1e-6, 10, { skipSpdCheck: true }),
+    (msg) => msg.toLowerCase().includes('no parece definida positiva') && msg.includes('pᵀAp'),
+  ),
+)
+check(
+  'H-01: conjugateGradient acepta booleano true como opción skipSpdCheck',
+  throwsErrorMatching(
+    () => conjugateGradient([[-1, 0], [0, -1]], [1, 1], [0, 0], 1e-6, 10, true),
+    (msg) => msg.toLowerCase().includes('no parece definida positiva'),
+  ),
+)
+
+// 12. H-05: residualNorm2 con diferencias > 1e154 no desborda a Infinity
+const aHuge = [
+  [1, 0],
+  [0, 1],
+]
+const xHuge = [2e160, 3e160]
+const bZero = [0, 0]
+const resHuge = residualNorm2(aHuge, xHuge, bZero)
+const expectedHuge = Math.hypot(2, 3) * 1e160
+check(
+  'H-05: residualNorm2 acumula con escalado seguro y no desborda ante diferencias > 1e154',
+  Number.isFinite(resHuge) && Math.abs(resHuge - expectedHuge) / expectedHuge < 1e-14,
+  `resHuge=${resHuge}`,
 )
 
 if (failed > 0) process.exit(1)

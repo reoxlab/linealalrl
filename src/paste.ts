@@ -30,7 +30,7 @@ export type PasteAugmentedResult =
 
 type RowDelimiterMode = 'tab' | 'semi' | 'default'
 
-const DECIMAL_COMMA_RE = /^([+-−]?\d*),(\d+)$/
+const DECIMAL_COMMA_RE = /^([+-−]?\d*),(\d+(?:[eE][+-]?\d+)?)$/
 
 function detectRowMode(line: string): RowDelimiterMode {
   if (line.includes('\t')) return 'tab'
@@ -38,7 +38,25 @@ function detectRowMode(line: string): RowDelimiterMode {
   return 'default'
 }
 
-function splitSegmentByMode(segment: string, mode: RowDelimiterMode): string[] | null {
+function isSpaceSeparatedDecimalComma(trimmed: string): boolean {
+  if (!trimmed.includes(',') || !/\s/.test(trimmed)) return false
+  const wsTokens = trimmed.split(/\s+/).filter((t) => t.length > 0)
+  if (wsTokens.length < 2) return false
+  let hasDecimalComma = false
+  for (const tok of wsTokens) {
+    if (tok.includes(',')) {
+      if (!DECIMAL_COMMA_RE.test(tok)) return false
+      hasDecimalComma = true
+    }
+  }
+  return hasDecimalComma
+}
+
+function splitSegmentByMode(
+  segment: string,
+  mode: RowDelimiterMode,
+  singleScalarComma = false,
+): string[] | null {
   const trimmed = segment.trim()
   if (!trimmed) return null
 
@@ -55,7 +73,19 @@ function splitSegmentByMode(segment: string, mode: RowDelimiterMode): string[] |
     return cells.map((c) => c.replace(DECIMAL_COMMA_RE, '$1.$2'))
   }
 
+  if (singleScalarComma && !/\s/.test(trimmed) && DECIMAL_COMMA_RE.test(trimmed)) {
+    return [trimmed.replace(DECIMAL_COMMA_RE, '$1.$2')]
+  }
+
+  if (isSpaceSeparatedDecimalComma(trimmed)) {
+    return trimmed
+      .split(/\s+/)
+      .filter((t) => t.length > 0)
+      .map((t) => t.replace(DECIMAL_COMMA_RE, '$1.$2'))
+  }
+
   if (/(?:^,|,$|[,;]\s*[,;])/.test(trimmed)) return null
+
   const tokens = trimmed
     .split(/,+|\s+/)
     .map((t) => t.trim())
@@ -122,8 +152,11 @@ function parsePastedInternal(texto: string, opts: ParseOptions): PasteMatrixResu
         }
       }
       const mode = detectRowMode(normalized)
+      const leftTrim = pipeParts[0].trim()
+      const leftUsesDecimalComma =
+        mode !== 'default' || !leftTrim.includes(',') || isSpaceSeparatedDecimalComma(leftTrim)
       const leftTokens = splitSegmentByMode(pipeParts[0], mode)
-      const rightTokens = splitSegmentByMode(pipeParts[1], mode)
+      const rightTokens = splitSegmentByMode(pipeParts[1], mode, leftUsesDecimalComma)
       if (!leftTokens || !rightTokens) {
         return {
           ok: false,

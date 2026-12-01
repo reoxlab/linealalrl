@@ -195,5 +195,131 @@ check(
   !rAugTooWide.ok && rAugTooWide.error.includes('A admite como máximo 6 columnas (más la columna b)'),
 )
 
+// 14. Regresión R2-0: decimales con coma separados por espacio y en aumentadas con "|"
+const rSpaceDecComma = parsePastedMatrix('0,5 1,25\n-2,5 3,75')
+check(
+  'R2-0: decimales con coma separados por espacios ("0,5 1,25\\n-2,5 3,75") se parsean como 2×2',
+  rSpaceDecComma.ok &&
+    rSpaceDecComma.filas === 2 &&
+    rSpaceDecComma.cols === 2 &&
+    rSpaceDecComma.matriz[0][0].eq(new Rat(1, 2)) &&
+    rSpaceDecComma.matriz[0][1].eq(new Rat(5, 4)) &&
+    rSpaceDecComma.matriz[1][0].eq(new Rat(-5, 2)) &&
+    rSpaceDecComma.matriz[1][1].eq(new Rat(15, 4)),
+)
+
+const rSpaceDecMixed = parsePastedMatrix('0,5 1\n2 0,25')
+check(
+  'R2-0: decimales con coma mezclados con enteros separados por espacio se parsean como 2×2',
+  rSpaceDecMixed.ok &&
+    rSpaceDecMixed.filas === 2 &&
+    rSpaceDecMixed.cols === 2 &&
+    rSpaceDecMixed.matriz[0][0].eq(new Rat(1, 2)) &&
+    rSpaceDecMixed.matriz[0][1].eq(new Rat(1, 1)) &&
+    rSpaceDecMixed.matriz[1][0].eq(new Rat(2, 1)) &&
+    rSpaceDecMixed.matriz[1][1].eq(new Rat(1, 4)),
+)
+
+const rAugSpaceDecComma = parsePastedAugmented('0,5 1,25 | 2,5\n-2,5 3,75 | 1,0')
+check(
+  'R2-0: aumentada con decimales con coma y espacios ("0,5 1,25 | 2,5") separa A y b correctamente',
+  rAugSpaceDecComma.ok &&
+    rAugSpaceDecComma.filas === 2 &&
+    rAugSpaceDecComma.cols === 2 &&
+    rAugSpaceDecComma.a[0][0].eq(new Rat(1, 2)) &&
+    rAugSpaceDecComma.a[0][1].eq(new Rat(5, 4)) &&
+    rAugSpaceDecComma.vector[0].eq(new Rat(5, 2)) &&
+    rAugSpaceDecComma.vector[1].eq(new Rat(1, 1)),
+)
+
+const rCsvStillTwoCols = parsePastedMatrix('1,2\n3,4')
+check(
+  'R2-0: CSV sin espacios ("1,2\\n3,4") sigue parseándose como 2×2 [[1,2],[3,4]]',
+  rCsvStillTwoCols.ok &&
+    rCsvStillTwoCols.filas === 2 &&
+    rCsvStillTwoCols.cols === 2 &&
+    rCsvStillTwoCols.matriz[0][0].eq(new Rat(1, 1)) &&
+    rCsvStillTwoCols.matriz[0][1].eq(new Rat(2, 1)) &&
+    rCsvStillTwoCols.matriz[1][0].eq(new Rat(3, 1)) &&
+    rCsvStillTwoCols.matriz[1][1].eq(new Rat(4, 1)),
+)
+
+// 15. R2-0 fix (H-03 y H-04): exponente con coma y decimal sin cero inicial (,5 1)
+const rExpComma = parsePastedMatrix('1,5e-3 2')
+check(
+  'R2-0 fix (H-03): pegado con exponente y coma ("1,5e-3 2") se parsea como [[3/2000, 2]]',
+  rExpComma.ok &&
+    rExpComma.filas === 1 &&
+    rExpComma.cols === 2 &&
+    rExpComma.matriz[0][0].eq(new Rat(3, 2000)) &&
+    rExpComma.matriz[0][1].eq(new Rat(2, 1)),
+)
+
+const rExpComma2x2 = parsePastedMatrix('1,5e-3 2,5e2\n-4,0 0,5')
+check(
+  'R2-0 fix (H-03): matriz 2×2 con exponentes y comas decimales se parsea exactamente',
+  rExpComma2x2.ok &&
+    rExpComma2x2.filas === 2 &&
+    rExpComma2x2.cols === 2 &&
+    rExpComma2x2.matriz[0][0].eq(new Rat(3, 2000)) &&
+    rExpComma2x2.matriz[0][1].eq(new Rat(250, 1)) &&
+    rExpComma2x2.matriz[1][0].eq(new Rat(-4, 1)) &&
+    rExpComma2x2.matriz[1][1].eq(new Rat(1, 2)),
+)
+
+const rAugExpComma = parsePastedAugmented('1,5e-3 2 | 3,5e-2\n4 -2,5e1 | 1,25e-1')
+check(
+  'R2-0 fix (H-03): aumentada con "|" y exponentes con coma separa A y b exactamente',
+  rAugExpComma.ok &&
+    rAugExpComma.filas === 2 &&
+    rAugExpComma.cols === 2 &&
+    rAugExpComma.a[0][0].eq(new Rat(3, 2000)) &&
+    rAugExpComma.a[0][1].eq(new Rat(2, 1)) &&
+    rAugExpComma.a[1][0].eq(new Rat(4, 1)) &&
+    rAugExpComma.a[1][1].eq(new Rat(-25, 1)) &&
+    rAugExpComma.vector[0].eq(new Rat(7, 200)) &&
+    rAugExpComma.vector[1].eq(new Rat(1, 8)),
+)
+
+const rLeadingComma = parsePastedMatrix(',5 1')
+check(
+  'R2-0 fix (H-04): decimal sin cero inicial separado por espacios (",5 1") se parsea como [0.5, 1]',
+  rLeadingComma.ok &&
+    rLeadingComma.filas === 1 &&
+    rLeadingComma.cols === 2 &&
+    rLeadingComma.matriz[0][0].eq(new Rat(1, 2)) &&
+    rLeadingComma.matriz[0][1].eq(new Rat(1, 1)),
+)
+
+const rAugLeadingComma = parsePastedAugmented(',5 1 | ,25\n1 -,5 | ,75')
+check(
+  'R2-0 fix (H-04): aumentada con decimales sin cero inicial (",5 1 | ,25") se parsea correctamente',
+  rAugLeadingComma.ok &&
+    rAugLeadingComma.filas === 2 &&
+    rAugLeadingComma.cols === 2 &&
+    rAugLeadingComma.a[0][0].eq(new Rat(1, 2)) &&
+    rAugLeadingComma.a[1][1].eq(new Rat(-1, 2)) &&
+    rAugLeadingComma.vector[0].eq(new Rat(1, 4)) &&
+    rAugLeadingComma.vector[1].eq(new Rat(3, 4)),
+)
+
+const rCsvThreeCols = parsePastedMatrix('1,2,3')
+check(
+  'R2-0 fix (H-04): CSV tradicional ("1,2,3") sigue parseándose como 1×3 [[1, 2, 3]]',
+  rCsvThreeCols.ok &&
+    rCsvThreeCols.filas === 1 &&
+    rCsvThreeCols.cols === 3 &&
+    rCsvThreeCols.matriz[0][0].eq(new Rat(1, 1)) &&
+    rCsvThreeCols.matriz[0][1].eq(new Rat(2, 1)) &&
+    rCsvThreeCols.matriz[0][2].eq(new Rat(3, 1)),
+)
+
+const rSoloLeadingComma = parsePastedMatrix(',5')
+const rEmptyLeadingCsv = parsePastedMatrix(', 1')
+check(
+  'R2-0 fix (H-04): ",5" sola sin espacios (modo CSV) y ", 1" siguen rechazándose como celda vacía CSV',
+  !rSoloLeadingComma.ok && !rEmptyLeadingCsv.ok,
+)
+
 if (failed > 0) process.exit(1)
 console.log(`\npaste: ${passed} comprobaciones pasaron.`)

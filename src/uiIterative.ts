@@ -29,15 +29,24 @@ import {
   omegaOptimo,
   sor,
 } from './iterative.ts'
+import {
+  MAX_EXACT_DIM,
+  MAX_ITER_DIM_BY_METHOD,
+  MAX_ITER_NUM_DIM,
+  describeLimits,
+} from './limits.ts'
+import { generarSistemaGrande50 } from './ejemplos.ts'
+import { mountImportBox, resumenMatrizGrande } from './uiImport.ts'
+import { residualRelativo } from './numeric.ts'
 import { renderLatex } from './katexRender.ts'
 import { type Matrix, isSquare, solveRref } from './matrix.ts'
 import { parsePastedAugmented } from './paste.ts'
-import { type Rat, parseRat, ratToDecimal, ratToLatex, ratToString } from './rational.ts'
-import { MAX_GRID_DIM } from './share.ts'
+import { Rat, parseRat, ratToDecimal, ratToLatex, ratToString } from './rational.ts'
 import {
   type TrackFn,
   createMatrixGrid,
   createResultFrame,
+  formatUiErrorMessage,
   setResultError,
 } from './ui.ts'
 
@@ -548,6 +557,12 @@ function formatFixed6(v: number): string {
   return clean.toFixed(6)
 }
 
+function formatResidual(r: number): string {
+  if (!Number.isFinite(r)) return '—'
+  if (r === 0) return '0'
+  return r.toExponential(2)
+}
+
 function formatErr(e: number): string {
   if (!Number.isFinite(e)) return '∞'
   if (e === 0) return '0.00e+0'
@@ -580,6 +595,24 @@ function createMathBox(tex: string, fallbackText: string, compact = false): HTML
   box.className = compact ? 'la-result-math la-result-math--compact' : 'la-result-math'
   void renderLatex(tex, box, { displayMode: true, fallbackText })
   return box
+}
+
+export function formatIterConvergenceBadge(
+  convergio: boolean,
+  count: number,
+  maxIter: number,
+  tol: number,
+): string {
+  if (convergio) {
+    return `Convergió en ${count} ${count === 1 ? 'iteración' : 'iteraciones'} (error < ${tol.toExponential(1)})`
+  }
+  if (count === 0) {
+    return 'No se pudo iterar (0 iteraciones)'
+  }
+  if (count < maxIter) {
+    return `No convergió (detenido tras ${count} de ${maxIter} iteraciones)`
+  }
+  return `No convergió tras ${maxIter} iteraciones`
 }
 
 function buildIterationTableElement(steps: IterStep[], caption?: string): HTMLElement {
@@ -707,12 +740,17 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
     <div class="la-workspace">
       <section class="la-panel">
         <div class="la-panel-head">
-          <h2 class="la-panel-title">Sistema lineal Ax = b (solucionadores iterativos)</h2>
+          <div>
+            <h2 class="la-panel-title">Sistema lineal Ax = b (solucionadores iterativos)</h2>
+            <p class="la-tab-help">Resuelve sistemas grandes acercándose poco a poco</p>
+          </div>
           <span class="la-panel-meta" id="iter-dim-meta"></span>
         </div>
+        <p class="la-hint la-limits-desc" id="iter-limits-desc">${describeLimits()}</p>
 
         <div class="la-toolbar" id="iter-presets-bar">
           <span class="la-toolbar-label">Presets:</span>
+          <button class="la-btn la-btn--sm" id="btn-iter-large-sample" type="button">Probar con un sistema grande</button>
         </div>
         <p class="la-preset-desc" id="iter-preset-desc"></p>
 
@@ -720,7 +758,9 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
           <div class="la-direct-system-editors">
             <div class="la-direct-matrix-block">
               <span class="la-field-label">Matriz de coeficientes A (cuadrada, hasta 6×6)</span>
+              <p class="la-hint">Para sistemas mayores de 6×6, importa un archivo o pega el sistema.</p>
               <div id="iter-grid-a-mount"></div>
+              <div id="iter-large-summary" class="la-large-system-summary" hidden></div>
             </div>
 
             <div class="la-direct-vector-block">
@@ -748,22 +788,25 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
             </div>
           </div>
 
-          <div class="la-paste-box">
-            <label class="la-field-label" for="iter-paste-input">Pegar sistema [A | b]</label>
-            <p class="la-hint" id="iter-paste-hint">Pega la matriz aumentada (última columna = vector b; separador «|» opcional, hasta 6×6).</p>
-            <textarea
-              id="iter-paste-input"
-              class="la-textarea"
-              rows="4"
-              spellcheck="false"
-              aria-describedby="iter-paste-hint"
-              placeholder="4 1 1 | 6&#10;1 5 1 | 7&#10;1 1 6 | 8"
-            ></textarea>
-            <div class="la-paste-actions">
-              <button class="la-btn la-btn--sm" id="btn-iter-paste" type="button">Pegar sistema</button>
-              <span class="la-feedback" id="iter-paste-feedback" role="status" aria-live="polite" hidden></span>
+          <div class="la-direct-imports-column">
+            <div class="la-paste-box">
+              <label class="la-field-label" for="iter-paste-input">Pegar sistema [A | b]</label>
+              <p class="la-hint" id="iter-paste-hint">Pega la matriz aumentada (última columna = vector b; separador «|» opcional; la rejilla editable llega hasta 6×6, pero el pegado y la importación admiten sistemas grandes hasta ${MAX_ITER_NUM_DIM}×${MAX_ITER_NUM_DIM}; CG llega a ${MAX_ITER_DIM_BY_METHOD.cg}×${MAX_ITER_DIM_BY_METHOD.cg} en SPD).</p>
+              <textarea
+                id="iter-paste-input"
+                class="la-textarea"
+                rows="4"
+                spellcheck="false"
+                aria-describedby="iter-paste-hint"
+                placeholder="4 1 1 | 6&#10;1 5 1 | 7&#10;1 1 6 | 8"
+              ></textarea>
+              <div class="la-paste-actions">
+                <button class="la-btn la-btn--sm" id="btn-iter-paste" type="button">Pegar sistema</button>
+                <span class="la-feedback" id="iter-paste-feedback" role="status" aria-live="polite" hidden></span>
+              </div>
+              <div class="la-error-banner" id="iter-paste-error" role="alert" hidden></div>
             </div>
-            <div class="la-error-banner" id="iter-paste-error" role="alert" hidden></div>
+            <div id="iter-import-mount"></div>
           </div>
         </div>
 
@@ -814,7 +857,7 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
             />
           </label>
 
-          <button class="la-btn la-btn--primary" id="btn-iter-solve" type="button">Resolver</button>
+          <button class="la-btn la-btn--primary" id="btn-iter-solve" type="button">Resolver sistema</button>
         </div>
 
         <div class="la-iter-omega-box" id="iter-omega-box" hidden>
@@ -851,7 +894,7 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
 
         <div class="la-panel-body la-results-stack">
           <p class="la-note" id="iter-empty-hint">
-            Selecciona un método iterativo o «Comparar todos» y pulsa <strong>Resolver</strong> para ver la gráfica de convergencia en escala logarítmica, la tabla de iteraciones y la comparación con la solución exacta.
+            Selecciona un método iterativo o «Comparar todos» y pulsa <strong>Resolver sistema</strong> para ver la gráfica de convergencia en escala logarítmica, la tabla de iteraciones y la comparación con la solución exacta.
           </p>
           <article class="la-result-card" id="iter-result-card" hidden></article>
         </div>
@@ -873,6 +916,13 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
   const pasteErrorEl = app.querySelector<HTMLDivElement>('#iter-paste-error')!
   const diagBarEl = app.querySelector<HTMLDivElement>('#iter-convergence-diag')!
   const inputErrorEl = app.querySelector<HTMLDivElement>('#iter-input-error')!
+  const iterLargeSummary = app.querySelector<HTMLDivElement>('#iter-large-summary')!
+  const iterImportMount = app.querySelector<HTMLDivElement>('#iter-import-mount')!
+  const btnIterLargeSample = app.querySelector<HTMLButtonElement>('#btn-iter-large-sample')!
+  const vectorBBlock = vectorBGrid.closest('.la-direct-vector-block') as HTMLElement | null
+  const vectorX0Block = vectorX0Grid.closest('.la-direct-vector-block') as HTMLElement | null
+
+  let activeLargeSystem: { a: number[][]; b: number[]; origen: string } | null = null
 
   const methodSelect = app.querySelector<HTMLSelectElement>('#iter-method-select')!
   const tolInput = app.querySelector<HTMLInputElement>('#iter-tol-input')!
@@ -1199,7 +1249,45 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
   updateConvergenceDiagnostics()
   updateMethodUI()
 
+  function resetToSmallGrid(): void {
+    activeLargeSystem = null
+    gridAMount.hidden = false
+    if (vectorBBlock) vectorBBlock.hidden = false
+    if (vectorX0Block) vectorX0Block.hidden = false
+    iterLargeSummary.hidden = true
+    updateDimMeta()
+    markResultStale()
+  }
+
+  function cargarSistemaGrande(a: number[][], b: number[], origen: string): void {
+    const n = a.length
+    activeLargeSystem = { a, b, origen }
+    activePresetId = null
+    updatePresetButtons()
+    gridAMount.hidden = true
+    if (vectorBBlock) vectorBBlock.hidden = true
+    if (vectorX0Block) vectorX0Block.hidden = true
+    iterLargeSummary.hidden = false
+    iterLargeSummary.innerHTML = `
+      <div class="la-large-system-card">
+        <div class="la-large-system-header">
+          <strong>Matriz ${n}×${n} (${origen})</strong>
+          <button class="la-btn la-btn--sm" type="button" id="btn-iter-reset-grid">Volver a la rejilla 6×6</button>
+        </div>
+        <pre class="la-large-system-pre">${resumenMatrizGrande(a)}</pre>
+      </div>
+    `
+    iterLargeSummary.querySelector('#btn-iter-reset-grid')?.addEventListener('click', () => {
+      resetToSmallGrid()
+    })
+    dimMetaEl.textContent = `${n}×${n} (numérico)`
+    showBannerError(inputErrorEl, null)
+    showBannerError(pasteErrorEl, null)
+    runSolve(true)
+  }
+
   function applyPreset(preset: IterativePreset): void {
+    resetToSmallGrid()
     activePresetId = preset.id
     vectorBValues = preset.b.slice()
     vectorX0Values = preset.x0
@@ -1235,10 +1323,17 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
   }
   updatePresetButtons()
 
+  btnIterLargeSample.addEventListener('click', () => {
+    const sys = generarSistemaGrande50()
+    cargarSistemaGrande(sys.a, sys.b, 'ejemplo generado 50×50')
+    track('linealalrl-iter-preset', { preset: 'grande-50x50' })
+  })
+
   btnClearB.addEventListener('click', () => {
     vectorBValues = vectorBValues.map(() => '0')
     syncVectors(vectorBValues.length)
     activePresetId = null
+    showBannerError(inputErrorEl, null)
     markResultStale()
     updatePresetButtons()
   })
@@ -1246,11 +1341,12 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
   btnZeroX0.addEventListener('click', () => {
     vectorX0Values = vectorX0Values.map(() => '0')
     syncVectors(vectorX0Values.length)
+    showBannerError(inputErrorEl, null)
     markResultStale()
   })
 
   btnPaste.addEventListener('click', () => {
-    const parsed = parsePastedAugmented(pasteInput.value, MAX_GRID_DIM, MAX_GRID_DIM)
+    const parsed = parsePastedAugmented(pasteInput.value, MAX_ITER_NUM_DIM, MAX_ITER_NUM_DIM)
     if (!parsed.ok) {
       showBannerError(pasteErrorEl, parsed.error)
       pasteInput.focus()
@@ -1259,20 +1355,67 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
     showBannerError(pasteErrorEl, null)
     showBannerError(inputErrorEl, null)
     activePresetId = null
-    vectorBValues = parsed.vector.map(ratToString)
-    vectorX0Values = Array.from({ length: parsed.filas }, () => '0')
-    gridA.setMatrix(parsed.a)
-    syncVectors(parsed.filas)
-    markResultStale()
-    updatePresetButtons()
-    updateDimMeta()
-    updateConvergenceDiagnostics()
-    showTimedFeedback(
-      pasteFeedbackEl,
-      `Sistema cargado (${parsed.filas}×${parsed.cols} + vector b)`,
-    )
+
+    if (parsed.filas <= MAX_EXACT_DIM) {
+      resetToSmallGrid()
+      vectorBValues = parsed.vector.map(ratToString)
+      vectorX0Values = Array.from({ length: parsed.filas }, () => '0')
+      gridA.setMatrix(parsed.a)
+      syncVectors(parsed.filas)
+      markResultStale()
+      updatePresetButtons()
+      updateDimMeta()
+      updateConvergenceDiagnostics()
+      showTimedFeedback(
+        pasteFeedbackEl,
+        `Sistema cargado (${parsed.filas}×${parsed.cols} + vector b)`,
+      )
+    } else {
+      const aNum = parsed.a.map((row) => row.map((v) => v.toNumber()))
+      const bNum = parsed.vector.map((v) => v.toNumber())
+      cargarSistemaGrande(aNum, bNum, 'pegado del portapapeles')
+      showTimedFeedback(
+        pasteFeedbackEl,
+        `Sistema grande cargado (${parsed.filas}×${parsed.cols} + vector b)`,
+      )
+    }
     track('linealalrl-iter-paste', { size: `${parsed.filas}x${parsed.cols}` })
   })
+
+  const importBox = mountImportBox({
+    modo: 'sistema',
+    maxDim: MAX_ITER_NUM_DIM,
+    alImportar: (a, b) => {
+      if (!b) return
+      if (a.length <= MAX_EXACT_DIM) {
+        resetToSmallGrid()
+        vectorBValues = b.map(String)
+        vectorX0Values = b.map(() => '0')
+        const aRat = a.map((row) => row.map((v) => parseRat(String(v)) ?? new Rat(v, 1)))
+        gridA.setMatrix(aRat)
+        syncVectors(a.length)
+        markResultStale()
+        updatePresetButtons()
+        updateDimMeta()
+        updateConvergenceDiagnostics()
+        showTimedFeedback(
+          pasteFeedbackEl,
+          `Sistema cargado (${a.length}×${a.length} + vector b)`,
+        )
+      } else {
+        cargarSistemaGrande(a, b, 'importado de archivo')
+        showTimedFeedback(
+          pasteFeedbackEl,
+          `Sistema grande importado (${a.length}×${a.length} + vector b)`,
+        )
+      }
+    },
+    alError: (msg) => {
+      showBannerError(inputErrorEl, msg)
+    },
+    track,
+  })
+  iterImportMount.appendChild(importBox)
 
   function readParams():
     | { ok: true; tol: number; maxIter: number }
@@ -1424,9 +1567,7 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
     badge.className = res.convergio
       ? 'la-sys-badge la-sys-badge--unica'
       : 'la-sys-badge la-sys-badge--ninguna'
-    badge.textContent = res.convergio
-      ? `Convergió en ${count} ${count === 1 ? 'iteración' : 'iteraciones'} (error < ${tol.toExponential(1)})`
-      : `No convergió tras ${maxIter} iteraciones`
+    badge.textContent = formatIterConvergenceBadge(res.convergio, count, maxIter, tol)
     body.appendChild(badge)
 
     const criterionNote = document.createElement('p')
@@ -1511,7 +1652,351 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
     body.appendChild(buildIterationTableElement(res.iteraciones, 'Tabla de iteraciones'))
   }
 
+  function renderLargeIterMethodResult(
+    methodKey: 'jacobi' | 'gauss-seidel' | 'sor' | 'cg',
+    methodTitle: string,
+    res: IterResult,
+    a: number[][],
+    b: number[],
+    tol: number,
+    maxIter: number,
+    tiempoMs: number,
+  ): void {
+    const n = a.length
+    const count = res.iteraciones.length
+    const meta = res.convergio
+      ? `${n}×${n} · Convergió en ${count} ${count === 1 ? 'iteración' : 'iteraciones'} · ${tiempoMs.toFixed(2)} ms`
+      : `${n}×${n} · No convergió (${count}/${maxIter} iteraciones) · ${tiempoMs.toFixed(2)} ms`
+
+    const body = createResultFrame(resultCardEl, methodTitle, meta)
+
+    const badge = document.createElement('div')
+    badge.className = res.convergio
+      ? 'la-sys-badge la-sys-badge--unica'
+      : 'la-sys-badge la-sys-badge--ninguna'
+    badge.textContent = formatIterConvergenceBadge(res.convergio, count, maxIter, tol)
+    body.appendChild(badge)
+
+    const notice = document.createElement('p')
+    notice.className = 'la-note'
+    notice.textContent = `Sistema grande (${n}×${n}): cálculo en punto flotante, sin pasos ni fracciones exactas. Los pasos y las fracciones solo están disponibles hasta 6×6.`
+    body.appendChild(notice)
+
+    if (!res.convergio && res.motivo) {
+      const warn = document.createElement('div')
+      warn.className = 'la-error-banner'
+      warn.setAttribute('role', 'alert')
+      warn.textContent = res.motivo
+      body.appendChild(warn)
+    }
+
+    if (res.iteraciones.length > 0) {
+      const lastStep = res.iteraciones[res.iteraciones.length - 1]
+      const rRel = residualRelativo(a, res.x, b)
+
+      const solHeading = document.createElement('h4')
+      solHeading.className = 'la-subheading'
+      solHeading.textContent = 'Solución aproximada x (6 cifras decimales)'
+      body.appendChild(solHeading)
+
+      const solPre = document.createElement('pre')
+      solPre.className = 'la-large-system-pre'
+      solPre.textContent = res.x
+        .map((v, i) => `x_${i + 1} = ${v.toFixed(6)}`)
+        .join('\n')
+      body.appendChild(solPre)
+
+      const strip = document.createElement('div')
+      strip.className = 'la-residual-strip'
+      strip.innerHTML = `
+        <span><strong>Iteraciones:</strong> <code>${count}</code></span>
+        <span><strong>Residuo relativo ‖Ax − b‖₂/‖b‖₂:</strong> <code>${formatResidual(rRel)}</code></span>
+        <span><strong>Error final ‖Ax − b‖₂:</strong> <code>${formatErr(lastStep.error)}</code></span>
+        <span><strong>Tiempo:</strong> <code>${tiempoMs.toFixed(2)} ms</code></span>
+        <span><strong>Tolerancia:</strong> <code>${tol.toExponential(1)}</code></span>
+      `
+      body.appendChild(strip)
+    }
+
+    const colors = getMethodColors()
+    if (res.iteraciones.length > 0) {
+      body.appendChild(
+        createChartBlock(
+          [{ label: methodTitle, color: colors[methodKey], steps: res.iteraciones }],
+          tol,
+          `Convergencia — ${methodTitle}`,
+        ),
+      )
+    }
+
+    body.appendChild(buildIterationTableElement(res.iteraciones, 'Tabla de iteraciones'))
+  }
+
+  function runCompareAllLarge(
+    a: number[][],
+    b: number[],
+    x0: number[],
+    tol: number,
+    maxIter: number,
+    shouldTrack: boolean,
+  ): void {
+    const n = a.length
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
+
+    let resJacobi: IterResult
+    let resGs: IterResult
+    let resSor: IterResult
+    let resCg: IterResult | { error: string }
+    try {
+      resJacobi = jacobi(a, b, x0, tol, maxIter)
+      resGs = gaussSeidel(a, b, x0, tol, maxIter)
+      resSor = sor(a, b, x0, currentOmega, tol, maxIter)
+      resCg = conjugateGradient(a, b, x0, tol, maxIter, { skipSpdCheck: true })
+    } catch (err) {
+      lastChartState = null
+      setResultError(
+        resultCardEl,
+        'Comparador de solucionadores iterativos',
+        formatUiErrorMessage(
+          err,
+          'No se pudo completar la comparación de métodos iterativos. Revisa que la matriz sea apta para métodos iterativos (diagonal dominante o simétrica definida positiva).',
+        ),
+      )
+      return
+    }
+    const dtTotal = Math.max(0, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)
+
+    type CompareEntry = {
+      key: 'jacobi' | 'gauss-seidel' | 'sor' | 'cg'
+      label: string
+      aplicable: boolean
+      result?: IterResult
+      errorMsg?: string
+    }
+
+    const entries: CompareEntry[] = [
+      { key: 'jacobi', label: 'Jacobi', aplicable: true, result: resJacobi },
+      { key: 'gauss-seidel', label: 'Gauss-Seidel', aplicable: true, result: resGs },
+      {
+        key: 'sor',
+        label: `SOR (ω = ${currentOmega.toFixed(2)})`,
+        aplicable: true,
+        result: resSor,
+      },
+      'error' in resCg
+        ? {
+            key: 'cg',
+            label: 'Gradiente conjugado',
+            aplicable: false,
+            errorMsg: resCg.error,
+          }
+        : {
+            key: 'cg',
+            label: 'Gradiente conjugado',
+            aplicable: true,
+            result: resCg,
+          },
+    ]
+
+    const convergedCount = entries.filter((e) => e.aplicable && e.result?.convergio).length
+    const body = createResultFrame(
+      resultCardEl,
+      'Comparador de solucionadores iterativos',
+      `${n}×${n} · ${convergedCount} de ${entries.length} convergieron · ${dtTotal.toFixed(2)} ms`,
+    )
+
+    const notice = document.createElement('p')
+    notice.className = 'la-note'
+    notice.textContent = `Sistema grande (${n}×${n}): cálculo en punto flotante, sin pasos ni fracciones exactas. Los pasos y las fracciones solo están disponibles hasta 6×6.`
+    body.appendChild(notice)
+
+    const colors = getMethodColors()
+    const chartSeries: ConvergenceSeries[] = []
+    for (const e of entries) {
+      if (e.aplicable && e.result && e.result.iteraciones.length > 0) {
+        chartSeries.push({
+          label: e.label,
+          color: colors[e.key],
+          steps: e.result.iteraciones,
+        })
+      }
+    }
+    if (chartSeries.length > 0) {
+      body.appendChild(
+        createChartBlock(chartSeries, tol, 'Convergencia comparada de métodos iterativos'),
+      )
+    }
+
+    const tableWrap = document.createElement('div')
+    tableWrap.className = 'la-table-wrap'
+    const table = document.createElement('table')
+    table.className = 'la-table'
+    table.innerHTML = `
+      <thead>
+        <tr>
+          <th scope="col">Método</th>
+          <th scope="col">Estado</th>
+          <th scope="col">Iteraciones</th>
+          <th scope="col">Residuo rel. ‖Ax−b‖₂/‖b‖₂</th>
+          <th scope="col">Error final ‖Ax−b‖₂</th>
+          <th scope="col">Solución x</th>
+        </tr>
+      </thead>
+      <tbody></tbody>
+    `
+    const tbody = table.querySelector('tbody')!
+    for (const e of entries) {
+      const tr = document.createElement('tr')
+      if (!e.aplicable) tr.className = 'is-not-applicable'
+
+      const tdM = document.createElement('td')
+      tdM.className = 'la-table-method'
+      tdM.textContent = e.label
+
+      const tdSt = document.createElement('td')
+      const pill = document.createElement('span')
+      if (!e.aplicable) {
+        pill.className = 'la-table-pill la-table-pill--na'
+        pill.textContent = 'No aplica'
+      } else if (e.result?.convergio) {
+        pill.className = 'la-table-pill la-table-pill--exact'
+        pill.textContent = 'Convergió'
+      } else {
+        pill.className = 'la-table-pill la-table-pill--approx'
+        pill.textContent = 'No convergió'
+      }
+      tdSt.appendChild(pill)
+
+      const tdIt = document.createElement('td')
+      tdIt.textContent = e.result ? String(e.result.iteraciones.length) : '—'
+
+      const tdRRel = document.createElement('td')
+      tdRRel.className = 'la-table-mono'
+      tdRRel.textContent =
+        e.result && e.result.iteraciones.length > 0
+          ? formatResidual(residualRelativo(a, e.result.x, b))
+          : '—'
+
+      const tdErr = document.createElement('td')
+      tdErr.className = 'la-table-mono'
+      tdErr.textContent =
+        e.result && e.result.iteraciones.length > 0
+          ? formatErr(e.result.iteraciones[e.result.iteraciones.length - 1].error)
+          : '—'
+
+      const tdSol = document.createElement('td')
+      if (e.aplicable && e.result) {
+        tdSol.textContent = `(${e.result.x.slice(0, 4).map((v) => v.toFixed(6)).join(', ')}${e.result.x.length > 4 ? ', …' : ''})`
+      } else {
+        tdSol.textContent = e.errorMsg ?? '—'
+      }
+
+      tr.appendChild(tdM)
+      tr.appendChild(tdSt)
+      tr.appendChild(tdIt)
+      tr.appendChild(tdRRel)
+      tr.appendChild(tdErr)
+      tr.appendChild(tdSol)
+      tbody.appendChild(tr)
+    }
+    tableWrap.appendChild(table)
+    body.appendChild(tableWrap)
+
+    if (shouldTrack) {
+      track('linealalrl-iter-solve', {
+        method: 'compare-large',
+        size: `${n}x${n}`,
+        converged: `${convergedCount}/${entries.length}`,
+      })
+    }
+  }
+
+  function runSolveLarge(
+    sys: { a: number[][]; b: number[]; origen: string },
+    shouldTrack: boolean,
+  ): void {
+    const { a, b } = sys
+    const n = a.length
+    const x0 = new Array<number>(n).fill(0)
+    const readP = readParams()
+    if (!readP.ok) {
+      showBannerError(inputErrorEl, readP.error)
+      markResultStale()
+      readP.focusEl.focus()
+      return
+    }
+    const { tol, maxIter } = readP
+    const method = methodSelect.value as IterativeSelectorValue
+
+    showBannerError(inputErrorEl, null)
+    emptyHintEl.hidden = true
+    hasActiveResult = true
+
+    if (method === 'compare') {
+      runCompareAllLarge(a, b, x0, tol, maxIter, shouldTrack)
+      return
+    }
+
+    let methodTitle = ''
+    let res: IterResult
+    const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now()
+    try {
+      if (method === 'jacobi') {
+        methodTitle = 'Método de Jacobi'
+        res = jacobi(a, b, x0, tol, maxIter)
+      } else if (method === 'gauss-seidel') {
+        methodTitle = 'Método de Gauss-Seidel'
+        res = gaussSeidel(a, b, x0, tol, maxIter)
+      } else if (method === 'sor') {
+        methodTitle = `SOR (ω = ${currentOmega.toFixed(2)})`
+        res = sor(a, b, x0, currentOmega, tol, maxIter)
+      } else {
+        methodTitle = 'Gradiente conjugado (CG)'
+        const cgRes = conjugateGradient(a, b, x0, tol, maxIter, { skipSpdCheck: true })
+        if ('error' in cgRes) {
+          throw new Error(cgRes.error)
+        }
+        res = cgRes
+      }
+    } catch (err) {
+      lastChartState = null
+      setResultError(
+        resultCardEl,
+        methodSelect.options[methodSelect.selectedIndex]?.text ?? 'Solucionador iterativo',
+        formatUiErrorMessage(
+          err,
+          'No se pudo completar el método iterativo. Revisa la tolerancia, el número máximo de iteraciones y las propiedades de la matriz.',
+        ),
+      )
+      return
+    }
+    const dt = Math.max(0, (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0)
+
+    renderLargeIterMethodResult(
+      method as 'jacobi' | 'gauss-seidel' | 'sor' | 'cg',
+      methodTitle,
+      res,
+      a,
+      b,
+      tol,
+      maxIter,
+      dt,
+    )
+    if (shouldTrack) {
+      track('linealalrl-iter-solve', {
+        method: `${method}-large`,
+        size: `${n}x${n}`,
+        converged: res.convergio ? 'yes' : 'no',
+      })
+    }
+  }
+
   function runSolve(shouldTrack: boolean): void {
+    if (activeLargeSystem !== null) {
+      runSolveLarge(activeLargeSystem, shouldTrack)
+      return
+    }
+
     const readA = gridA.readMatrix()
     if (!readA.ok) {
       showBannerError(inputErrorEl, readA.error)
@@ -1533,6 +2018,7 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
     const readP = readParams()
     if (!readP.ok) {
       showBannerError(inputErrorEl, readP.error)
+      markResultStale()
       readP.focusEl.focus()
       return
     }
@@ -1577,7 +2063,10 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
         setResultError(
           resultCardEl,
           'Método de Jacobi',
-          err instanceof Error ? err.message : String(err),
+          formatUiErrorMessage(
+            err,
+            'No se pudo completar el método de Jacobi. Verifica que la matriz no tenga ceros en la diagonal y sea preferentemente diagonal dominante.',
+          ),
         )
       }
       return
@@ -1607,7 +2096,10 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
         setResultError(
           resultCardEl,
           'Método de Gauss-Seidel',
-          err instanceof Error ? err.message : String(err),
+          formatUiErrorMessage(
+            err,
+            'No se pudo completar el método de Gauss-Seidel. Verifica que la matriz no tenga ceros en la diagonal y sea convergente.',
+          ),
         )
       }
       return
@@ -1638,77 +2130,109 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
         setResultError(
           resultCardEl,
           'Método SOR',
-          err instanceof Error ? err.message : String(err),
+          formatUiErrorMessage(
+            err,
+            'No se pudo completar el método SOR. Revisa el parámetro de relajación ω (debe estar entre 0 y 2) y la diagonal.',
+          ),
         )
       }
       return
     }
 
     if (method === 'cg') {
-      const res = conjugateGradient(aNum, bNum, x0Num, tol, maxIter)
-      if ('error' in res) {
-        lastChartState = null
-        const body = createResultFrame(
-          resultCardEl,
-          'Gradiente conjugado (CG)',
-          `${n}×${n} · No aplicable`,
-        )
-        const err = document.createElement('div')
-        err.className = 'la-error-banner'
-        err.setAttribute('role', 'alert')
-        err.textContent = res.error
-        body.appendChild(err)
+      try {
+        const res = conjugateGradient(aNum, bNum, x0Num, tol, maxIter)
+        if ('error' in res) {
+          lastChartState = null
+          const body = createResultFrame(
+            resultCardEl,
+            'Gradiente conjugado (CG)',
+            `${n}×${n} · No aplicable`,
+          )
+          const err = document.createElement('div')
+          err.className = 'la-error-banner'
+          err.setAttribute('role', 'alert')
+          err.textContent = res.error
+          body.appendChild(err)
 
-        const actions = document.createElement('div')
-        actions.className = 'la-inline-actions'
-        const btnGs = document.createElement('button')
-        btnGs.type = 'button'
-        btnGs.className = 'la-btn la-btn--sm la-btn--primary'
-        btnGs.textContent = 'Probar con Gauss-Seidel'
-        btnGs.addEventListener('click', () => {
-          methodSelect.value = 'gauss-seidel'
-          updateMethodUI()
-          runSolve(true)
-        })
-        const btnSor = document.createElement('button')
-        btnSor.type = 'button'
-        btnSor.className = 'la-btn la-btn--sm'
-        btnSor.textContent = 'Probar con SOR'
-        btnSor.addEventListener('click', () => {
-          methodSelect.value = 'sor'
-          updateMethodUI()
-          runSolve(true)
-        })
-        actions.appendChild(btnGs)
-        actions.appendChild(btnSor)
-        body.appendChild(actions)
+          const actions = document.createElement('div')
+          actions.className = 'la-inline-actions'
+          const btnGs = document.createElement('button')
+          btnGs.type = 'button'
+          btnGs.className = 'la-btn la-btn--sm la-btn--primary'
+          btnGs.textContent = 'Probar con Gauss-Seidel'
+          btnGs.addEventListener('click', () => {
+            methodSelect.value = 'gauss-seidel'
+            updateMethodUI()
+            runSolve(true)
+          })
+          const btnSor = document.createElement('button')
+          btnSor.type = 'button'
+          btnSor.className = 'la-btn la-btn--sm'
+          btnSor.textContent = 'Probar con SOR'
+          btnSor.addEventListener('click', () => {
+            methodSelect.value = 'sor'
+            updateMethodUI()
+            runSolve(true)
+          })
+          actions.appendChild(btnGs)
+          actions.appendChild(btnSor)
+          body.appendChild(actions)
 
+          if (shouldTrack) {
+            track('linealalrl-iter-solve', {
+              method: 'cg',
+              size: `${n}x${n}`,
+              status: 'na',
+            })
+          }
+          return
+        }
+
+        renderSingleMethodResult('cg', 'Gradiente conjugado (CG)', res, aRat, bRat, tol, maxIter)
         if (shouldTrack) {
           track('linealalrl-iter-solve', {
             method: 'cg',
             size: `${n}x${n}`,
-            status: 'na',
+            converged: res.convergio ? 'yes' : 'no',
           })
         }
-        return
-      }
-
-      renderSingleMethodResult('cg', 'Gradiente conjugado (CG)', res, aRat, bRat, tol, maxIter)
-      if (shouldTrack) {
-        track('linealalrl-iter-solve', {
-          method: 'cg',
-          size: `${n}x${n}`,
-          converged: res.convergio ? 'yes' : 'no',
-        })
+      } catch (err) {
+        lastChartState = null
+        setResultError(
+          resultCardEl,
+          'Gradiente conjugado (CG)',
+          formatUiErrorMessage(
+            err,
+            'No se pudo completar el método del gradiente conjugado. Recuerda que solo converge en matrices simétricas definidas positivas (SPD).',
+          ),
+        )
       }
       return
     }
 
     // Comparar todos
-    const resJacobi = jacobi(aNum, bNum, x0Num, tol, maxIter)
-    const resGs = gaussSeidel(aNum, bNum, x0Num, tol, maxIter)
-    const resSor = sor(aNum, bNum, x0Num, currentOmega, tol, maxIter)
-    const resCg = conjugateGradient(aNum, bNum, x0Num, tol, maxIter)
+    let resJacobi: IterResult
+    let resGs: IterResult
+    let resSor: IterResult
+    let resCg: IterResult | { error: string }
+    try {
+      resJacobi = jacobi(aNum, bNum, x0Num, tol, maxIter)
+      resGs = gaussSeidel(aNum, bNum, x0Num, tol, maxIter)
+      resSor = sor(aNum, bNum, x0Num, currentOmega, tol, maxIter)
+      resCg = conjugateGradient(aNum, bNum, x0Num, tol, maxIter)
+    } catch (err) {
+      lastChartState = null
+      setResultError(
+        resultCardEl,
+        'Comparador de solucionadores iterativos',
+        formatUiErrorMessage(
+          err,
+          'No se pudo completar la comparación de métodos iterativos. Revisa que la matriz sea apta para métodos iterativos (diagonal dominante o simétrica definida positiva).',
+        ),
+      )
+      return
+    }
 
     type CompareEntry = {
       key: 'jacobi' | 'gauss-seidel' | 'sor' | 'cg'
@@ -1924,9 +2448,19 @@ export function mountIterativeUI(app: HTMLElement, track: TrackFn): void {
   }
 
   // Eventos de controles
+  tolInput.addEventListener('input', () => {
+    showBannerError(inputErrorEl, null)
+    markResultStale()
+  })
+
+  maxIterInput.addEventListener('input', () => {
+    showBannerError(inputErrorEl, null)
+    markResultStale()
+  })
+
   methodSelect.addEventListener('change', () => {
     updateMethodUI()
-    if (hasActiveResult) {
+    if (hasActiveResult && !resultCardEl.hidden) {
       runSolve(true)
     }
   })
